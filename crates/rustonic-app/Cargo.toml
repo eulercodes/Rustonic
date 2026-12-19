@@ -1,0 +1,21 @@
+[package]
+name = "rustonic-app"
+description = "The Rustonic desktop application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rustonic"
+path = "src/main.rs"
+
+[dependencies]
+rustonic-engine.workspace = true
+rustonic-plugin-host.workspace = true
+rustonic-project.workspace = true
+
+[lints]
+workspace = true

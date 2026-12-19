@@ -1,0 +1,49 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rustonic version
+      description: Release number, or commit hash if built from source.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, Linux, macOS]
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: Operating system version and audio device
+      placeholder: Windows 11 23H2, Focusrite Scarlett 2i2 (ASIO)
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin, if a plugin is involved
+      description: Name, vendor, version and format (VST3 or CLAP).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      render: shell

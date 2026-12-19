@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question or share an idea
+    url: https://github.com/eulercodes/Rustonic/discussions
+    about: Use Discussions for questions and open-ended ideas.
+  - name: Report a security problem
+    url: https://github.com/eulercodes/Rustonic/security/advisories/new
+    about: Report vulnerabilities privately.

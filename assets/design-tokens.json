@@ -1,0 +1,21 @@
+{
+  "color": {
+    "background":     "#17191C",
+    "surface":        "#1F2226",
+    "surfaceRaised":  "#272B30",
+    "border":         "#3A4046",
+    "text":           "#D9DEE2",
+    "textMuted":      "#9AA1A8",
+    "accent":         "#CE7546",
+    "success":        "#7BBF8E",
+    "warning":        "#E0B04F",
+    "danger":         "#E26D6D"
+  },
+  "font": {
+    "ui": "Inter",
+    "numeric": "JetBrains Mono"
+  },
+  "space": [2, 4, 8, 12, 16, 24, 32, 48],
+  "radius": { "control": 4, "panel": 8 },
+  "motion": { "fastMs": 90, "baseMs": 160 }
+}

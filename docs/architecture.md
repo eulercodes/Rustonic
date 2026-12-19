@@ -1,0 +1,50 @@
+# Architecture
+
+Rustonic is split into crates so the real-time engine stays small, testable and free of UI concerns.
+
+```
+ UI thread                         Audio thread (real time)
+ ---------                         ------------------------
+ rustonic-app                      rustonic-engine
+   edits Project  ── commands ──▶    applies commands between blocks
+   draws meters   ◀── telemetry ──   renders one block per callback
+                                     runs AudioProcessor chain
+ Loader threads
+ --------------
+ decode audio files, then hand over finished buffers (Arc) to the audio thread
+```
+
+## Crates
+
+| Crate | Responsibility |
+| --- | --- |
+| `rustonic-engine` | Transport, mixer and the render loop. No I/O, no allocation while rendering. |
+| `rustonic-plugin-host` | The `AudioProcessor` trait, the plugin database, and later CLAP and VST3 hosting. |
+| `rustonic-project` | Project model, JSON save format, and the command-based undo/redo history. |
+| `rustonic-app` | The window, input handling and design system. Owns the threads. |
+
+## The audio thread contract
+
+The audio callback has a few milliseconds to finish. Missing the deadline is audible as a click or dropout. So on the audio thread:
+
+1. **No allocation or deallocation.** Buffers are created up front or on other threads.
+2. **No locks.** Use lock-free queues (`rtrb` or similar) and atomics.
+3. **No I/O.** Files are decoded on loader threads.
+4. **No panics.** Return silence on bad input rather than unwinding.
+
+Freed memory that the audio thread no longer needs is sent back to another thread to be dropped (for example with `basedrop`).
+
+## Undo and redo
+
+Every user-visible edit is a `Command` with `apply` and `revert`. The UI executes commands through `History`, which also gives us a natural place to forward the same change to the audio thread.
+
+## Testing
+
+- Engine and project logic are plain functions over data, so they are unit tested without audio hardware.
+- Rendering is deterministic: the same inputs give the same samples. This allows offline render tests.
+- Design tokens are tested for WCAG contrast.
+
+## Decisions still open
+
+- GUI toolkit: `egui` for speed of prototyping, or a custom `wgpu` renderer for the timeline. Open a discussion if you have an opinion.
+- Time-stretching: bind to an existing library (Rubber Band or Signalsmith Stretch) or write our own.
