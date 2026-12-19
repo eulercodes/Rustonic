@@ -24,7 +24,7 @@ This code applies in all project spaces: the repositories, issues, pull requests
 
 ## Enforcement
 
-Maintainers may edit or remove comments, commits, issues and other contributions that break this code, and may ban people who do so repeatedly or seriously. To report a problem, email **conduct@invalid.example** *(replace this with your real contact address before publishing)*, or message the maintainer privately on GitHub. Reports are handled confidentially.
+Maintainers may edit or remove comments, commits, issues and other contributions that break this code, and may ban people who do so repeatedly or seriously. To report a problem, email **ehsanasgharzadeh.asg@gmail.com**, or message @eulercodes on GitHub. Reports are handled confidentially.
 
 ## Attribution
 
