@@ -1,5 +1,7 @@
 # Plugin hosting
 
+This page covers formats and the scanner. For the plan that makes Rustonic usable on every platform, including built-in devices and bridging, read [plugin-strategy.md](plugin-strategy.md).
+
 ## Formats
 
 | Format | Support | Notes |

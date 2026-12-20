@@ -18,7 +18,8 @@ Rustonic is split into crates so the real-time engine stays small, testable and 
 
 | Crate | Responsibility |
 | --- | --- |
-| `rustonic-engine` | Transport, mixer and the render loop. No I/O, no allocation while rendering. |
+| `rustonic-engine` | Transport, mixer, the render loop, and the bridge between the control thread and the audio thread. No I/O, no allocation while rendering. |
+| `rustonic-audio` | Output through the sound card (`cpal`) and file decoding (`symphonia`). The only crate that touches hardware. |
 | `rustonic-plugin-host` | The `AudioProcessor` trait, the plugin database, and later CLAP and VST3 hosting. |
 | `rustonic-project` | Project model, JSON save format, and the command-based undo/redo history. |
 | `rustonic-app` | The window, input handling and design system. Owns the threads. |
@@ -33,6 +34,21 @@ The audio callback has a few milliseconds to finish. Missing the deadline is aud
 4. **No panics.** Return silence on bad input rather than unwinding.
 
 Freed memory that the audio thread no longer needs is sent back to another thread to be dropped (for example with `basedrop`).
+
+## How the two threads talk
+
+`rustonic_engine::channel(sample_rate)` returns two halves:
+
+- `EngineHandle` stays on the control thread. `send(Command)` pushes onto a lock-free single-producer queue (`rtrb`), and it returns the command if the queue is full, so the caller decides what to do.
+- `AudioCore` moves into the device callback. `process(&mut [f32])` first applies every queued command, then renders one block.
+
+Coming back the other way:
+
+- **Playhead and meters** are atomics in `SharedState`. The interface reads them whenever it draws.
+- **Memory** is returned through a second queue. When a clip is replaced, the audio thread hands the old `Arc` back instead of dropping it, and the control thread calls `collect_garbage()` regularly to free it. If that queue ever fills up, the clip is dropped on the audio thread, which can allocate; keep `collect_garbage()` in the interface loop.
+- **Tracks** are limited to `MAX_TRACKS` (64) so the audio thread can add one without growing a vector.
+
+Clips are decoded and resampled on the control thread, then shared as `Arc<AudioBuffer>`.
 
 ## Undo and redo
 

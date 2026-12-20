@@ -47,6 +47,11 @@ impl Transport {
         self.tempo_bpm = bpm.clamp(20.0, 999.0);
     }
 
+    /// Moves the playhead to `samples`.
+    pub fn seek(&mut self, samples: u64) {
+        self.position_samples = samples;
+    }
+
     pub fn position_samples(&self) -> u64 {
         self.position_samples
     }

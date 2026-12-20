@@ -1,0 +1,18 @@
+[package]
+name = "rustonic-audio"
+description = "Audio device output and audio file decoding for Rustonic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+rustonic-engine.workspace = true
+cpal = "0.18"
+hound = "3"
+symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis"] }
+
+[lints]
+workspace = true

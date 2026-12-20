@@ -12,7 +12,7 @@
 
 Rustonic is a digital audio workstation for Windows, Linux and macOS. It is written in Rust so the audio engine stays fast and predictable, with no garbage collector pauses and memory safety in every thread. It is built for clip-based live sketching and linear arrangement in one project, and it hosts VST3 and CLAP plugins.
 
-> **Status: pre-alpha.** There is no window yet. What exists today is the foundation: the engine primitives, the project format with undo and redo, the plugin database reader, and the design system. See the [roadmap](ROADMAP.md) for what comes next. Nothing here is ready for making music, but it is ready for contributors.
+> **Status: pre-alpha.** There is no window yet. What works today is the audio core: Rustonic can play audio files through your sound card from the command line, and render them to disk. See the [roadmap](ROADMAP.md) for what comes next. It is not ready for making music, but it is ready for contributors.
 
 ## What is working and what is planned
 
@@ -23,7 +23,9 @@ Rustonic is a digital audio workstation for Windows, Linux and macOS. It is writ
 | Project file (JSON) and undo/redo history | Working, tested |
 | Plugin database reader (from [RustonicScanner](https://github.com/eulercodes/RustonicScanner)) | Working, tested |
 | Design tokens with WCAG contrast checks | Working, tested |
-| Audio device output | Planned, [milestone 1](ROADMAP.md) |
+| Audio output on a real-time audio thread | Working, tested. Verified on Linux with a virtual device; needs testing on real hardware, and on Windows and macOS |
+| Playing WAV, FLAC, MP3 and Ogg Vorbis files | Working, tested |
+| Window with transport and mixer | Next, [milestone 1](ROADMAP.md) |
 | Session View and Arrangement View | Planned |
 | Audio and MIDI clips, automation | Planned |
 | CLAP hosting | Planned |
@@ -31,9 +33,18 @@ Rustonic is a digital audio workstation for Windows, Linux and macOS. It is writ
 | Built-in instruments and effects | Planned |
 | Time-stretching (warping) | Planned |
 
+## Try it
+
+```sh
+cargo run --release -- devices                 # list output devices
+cargo run --release -- tone                    # 2 seconds of 440 Hz
+cargo run --release -- play song.flac          # play a file with a level meter
+cargo run --release -- render in.wav out.wav   # mix to a file, no sound card needed
+```
+
 ## Plugins
 
-Rustonic hosts plugins. It does not convert them. A `.dll` or `.vst3` built for Windows contains Windows machine code and cannot run on Linux or macOS, so each platform loads its own native plugins.
+Rustonic hosts plugins. It does not convert them. A `.dll` or `.vst3` built for Windows contains Windows machine code and cannot run on Linux or macOS. To make sure the app is useful everywhere anyway, Rustonic will ship its own instruments and effects, written in Rust, that behave the same on every system, and will host native plugins on top of that. The full plan is in [docs/plugin-strategy.md](docs/plugin-strategy.md).
 
 - **VST3 and CLAP** are supported targets. A `.vst3` is often a whole folder with the library, resources and `moduleinfo.json` inside. Rustonic uses [RustonicScanner](https://github.com/eulercodes/RustonicScanner) to understand that layout.
 - **VST2** (plain `.dll` plugins from the old SDK) is not supported. Steinberg ended VST2 licensing, so it cannot be distributed in an open-source project.
@@ -57,13 +68,14 @@ Platform notes:
 
 - **Windows:** install the "Desktop development with C++" workload from Visual Studio Build Tools.
 - **macOS:** install the Xcode command line tools with `xcode-select --install`.
-- **Linux:** install a C toolchain. Audio output will need ALSA headers (`libasound2-dev` on Debian and Ubuntu) once device support lands.
+- **Linux:** install a C toolchain, `pkg-config` and the ALSA headers: `sudo apt install build-essential pkg-config libasound2-dev` on Debian and Ubuntu, or `sudo dnf install alsa-lib-devel` on Fedora.
 
 ## Project layout
 
 ```
 crates/
-  rustonic-engine/        real-time audio engine: transport, mixer
+  rustonic-engine/        real-time audio engine: transport, mixer, thread bridge
+  rustonic-audio/         audio device output and file decoding
   rustonic-plugin-host/   plugin database and, later, VST3 and CLAP hosting
   rustonic-project/       project format and undo/redo
   rustonic-app/           the desktop application (binary: rustonic)

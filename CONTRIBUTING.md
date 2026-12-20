@@ -6,7 +6,8 @@ Thanks for helping. This guide covers how to set up, what we expect from a chang
 
 1. Install [Rust](https://rustup.rs) 1.75 or newer.
 2. Fork the repository and clone your fork.
-3. Run `cargo test --workspace` to confirm everything passes before you change anything.
+3. On Linux, install the audio headers: `sudo apt install pkg-config libasound2-dev` (Debian and Ubuntu).
+4. Run `cargo test --workspace` to confirm everything passes before you change anything.
 
 ## Before you open a pull request
 

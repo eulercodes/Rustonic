@@ -13,6 +13,7 @@ name = "rustonic"
 path = "src/main.rs"
 
 [dependencies]
+rustonic-audio.workspace = true
 rustonic-engine.workspace = true
 rustonic-plugin-host.workspace = true
 rustonic-project.workspace = true
