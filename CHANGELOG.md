@@ -4,6 +4,8 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Added
 
 - Audio output through the default device (`rustonic-audio`), including mono, stereo and surround devices and the common sample formats.

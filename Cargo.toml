@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"
@@ -18,10 +18,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rtrb = "0.4"
 
-rustonic-audio = { path = "crates/rustonic-audio", version = "0.1.0" }
-rustonic-engine = { path = "crates/rustonic-engine", version = "0.1.0" }
-rustonic-plugin-host = { path = "crates/rustonic-plugin-host", version = "0.1.0" }
-rustonic-project = { path = "crates/rustonic-project", version = "0.1.0" }
+rustonic-audio = { path = "crates/rustonic-audio", version = "0.2.0" }
+rustonic-engine = { path = "crates/rustonic-engine", version = "0.2.0" }
+rustonic-plugin-host = { path = "crates/rustonic-plugin-host", version = "0.2.0" }
+rustonic-project = { path = "crates/rustonic-project", version = "0.2.0" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
