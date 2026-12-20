@@ -51,15 +51,43 @@ pub enum Command {
 }
 
 /// Values the audio thread publishes for the interface to read at any time.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SharedState {
     position_samples: AtomicU64,
     peak_left: AtomicU32,
     peak_right: AtomicU32,
     playing: AtomicBool,
+    /// Per-track peaks, left in the high 32 bits and right in the low 32 bits, as `f32` bits.
+    track_peaks: Vec<AtomicU64>,
+}
+
+impl Default for SharedState {
+    fn default() -> Self {
+        Self {
+            position_samples: AtomicU64::new(0),
+            peak_left: AtomicU32::new(0),
+            peak_right: AtomicU32::new(0),
+            playing: AtomicBool::new(false),
+            track_peaks: (0..MAX_TRACKS).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
 }
 
 impl SharedState {
+    /// Peak level (left, right) of track `index` in the last block. Zero for unknown tracks.
+    pub fn track_peaks(&self, index: usize) -> (f32, f32) {
+        match self.track_peaks.get(index) {
+            Some(packed) => {
+                let bits = packed.load(Ordering::Relaxed);
+                (
+                    f32::from_bits((bits >> 32) as u32),
+                    f32::from_bits(bits as u32),
+                )
+            }
+            None => (0.0, 0.0),
+        }
+    }
+
     pub fn position_samples(&self) -> u64 {
         self.position_samples.load(Ordering::Relaxed)
     }
@@ -208,6 +236,11 @@ impl AudioCore {
         self.shared
             .peak_right
             .store(right.to_bits(), Ordering::Relaxed);
+        for (track, slot) in self.engine.tracks.iter().zip(&self.shared.track_peaks) {
+            let packed =
+                (u64::from(track.peak.0.to_bits()) << 32) | u64::from(track.peak.1.to_bits());
+            slot.store(packed, Ordering::Relaxed);
+        }
     }
 }
 
@@ -242,6 +275,35 @@ mod tests {
         assert_eq!(handle.shared().position_samples(), 32);
         let (left, right) = handle.shared().peaks();
         assert!(left > 0.5 && right > 0.5);
+    }
+
+    #[test]
+    fn each_track_reports_its_own_peak() {
+        let (mut handle, mut core) = channel(48_000.0);
+        for _ in 0..2 {
+            handle.send(Command::AddTrack).unwrap();
+        }
+        handle
+            .send(Command::SetClip {
+                track: 0,
+                clip: Some(clip(100)),
+            })
+            .unwrap();
+        handle
+            .send(Command::SetTrackGain {
+                track: 0,
+                gain: 0.5,
+            })
+            .unwrap();
+        handle.send(Command::Play).unwrap();
+        let mut out = vec![0.0_f32; 32];
+        core.process(&mut out);
+
+        let expected = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+        let (left, right) = handle.shared().track_peaks(0);
+        assert!((left - expected).abs() < 1e-5 && (right - expected).abs() < 1e-5);
+        assert_eq!(handle.shared().track_peaks(1), (0.0, 0.0)); // no clip
+        assert_eq!(handle.shared().track_peaks(999), (0.0, 0.0)); // unknown
     }
 
     #[test]

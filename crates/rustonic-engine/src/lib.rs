@@ -24,6 +24,8 @@ use std::sync::Arc;
 pub struct EngineTrack {
     pub settings: Track,
     pub clip: Option<Arc<AudioBuffer>>,
+    /// Peak level (left, right) of the last rendered block, after gain and pan.
+    pub peak: (f32, f32),
 }
 
 /// The audio engine: a transport plus a set of tracks.
@@ -48,9 +50,13 @@ impl Engine {
         out.fill(0.0);
         let frames = out.len() / 2;
 
+        for track in &mut self.tracks {
+            track.peak = (0.0, 0.0);
+        }
+
         if self.transport.is_playing() {
             let start = self.transport.position_samples() as usize;
-            for track in &self.tracks {
+            for track in &mut self.tracks {
                 let Some(clip) = &track.clip else { continue };
                 let samples = clip.samples();
                 let begin = start.saturating_mul(2).min(samples.len());
@@ -58,7 +64,7 @@ impl Engine {
                     .saturating_add(frames)
                     .saturating_mul(2)
                     .min(samples.len());
-                track.settings.mix_into(&samples[begin..end], out);
+                track.peak = track.settings.mix_into(&samples[begin..end], out);
             }
         }
 

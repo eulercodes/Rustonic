@@ -18,5 +18,10 @@ rustonic-engine.workspace = true
 rustonic-plugin-host.workspace = true
 rustonic-project.workspace = true
 
+eframe = "0.38"
+egui_extras = { version = "0.38", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = "0.18"
+
 [lints]
 workspace = true

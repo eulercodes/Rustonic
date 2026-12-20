@@ -19,12 +19,14 @@ How plugins will work on every platform is explained in [docs/plugin-strategy.md
 - [x] Playhead and level meters shared back through atomics
 - [x] Play WAV, FLAC, MP3 and Ogg Vorbis files (decoding with `symphonia`)
 - [x] Offline render to WAV
-- [ ] Window with transport controls and a mixer
+- [x] Window with transport, tempo, a waveform timeline with seeking, and a mixer with meters
+- [x] Add files by command line, drag and drop, or a file dialog
 - [ ] Device and buffer-size settings
-- [ ] Test on real hardware on all three systems (so far verified with a virtual device on Linux)
+- [ ] Test on real hardware on all three systems (so far verified with virtual devices on Linux)
 
 ## Milestone 2: sketch, arrange and built-in devices
 
+- [ ] Undo and redo for mixer and timeline edits (the history exists; the window is not connected to it yet)
 - [ ] Session View with quantised clip launching
 - [ ] Arrangement timeline with audio clips and editing
 - [ ] Save and open projects from the interface

@@ -50,6 +50,21 @@ Coming back the other way:
 
 Clips are decoded and resampled on the control thread, then shared as `Arc<AudioBuffer>`.
 
+## The window
+
+The window lives in `rustonic-app/src/gui/`. The rule is that logic and drawing are separate, so behaviour can be tested without a screen.
+
+| Module | Role |
+| --- | --- |
+| `session.rs` | What the window shows and edits: tracks, clips, tempo. Talks to the audio thread through an `EngineHandle`. No drawing code, so it is unit tested. Can be attached to a new engine later (for example after a device change) and resends everything. |
+| `loader.rs` | Decodes files on background threads, converts them to the engine's sample rate, and builds waveform overviews. Results are returned in request order. |
+| `waveform.rs`, `meter.rs`, `format.rs` | Pure helpers: waveform overviews, meter ballistics, text for readouts. |
+| `style.rs` | Applies the design tokens, fonts and focus ring to egui. |
+| `widgets.rs` | Custom controls: transport icons and level meters. |
+| `app.rs` | The window itself: transport bar, timeline, mixer. Reads meters and the playhead from atomics each frame, and sends commands for every edit. |
+
+The window repaints about 60 times a second while audio plays or a meter is moving, and goes idle otherwise.
+
 ## Undo and redo
 
 Every user-visible edit is a `Command` with `apply` and `revert`. The UI executes commands through `History`, which also gives us a natural place to forward the same change to the audio thread.

@@ -19,6 +19,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+See [docs/development.md](docs/development.md) for running and testing the window without a screen or a sound card.
+
 ## What makes a good change
 
 - **One purpose per pull request.** Small changes get reviewed faster.

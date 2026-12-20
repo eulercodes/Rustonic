@@ -12,7 +12,12 @@
 
 Rustonic is a digital audio workstation for Windows, Linux and macOS. It is written in Rust so the audio engine stays fast and predictable, with no garbage collector pauses and memory safety in every thread. It is built for clip-based live sketching and linear arrangement in one project, and it hosts VST3 and CLAP plugins.
 
-> **Status: pre-alpha.** There is no window yet. What works today is the audio core: Rustonic can play audio files through your sound card from the command line, and render them to disk. See the [roadmap](ROADMAP.md) for what comes next. It is not ready for making music, but it is ready for contributors.
+<p align="center">
+  <img src="assets/screenshots/window.png" alt="The Rustonic window playing four tracks, with a waveform timeline, a mixer with level meters, and a master meter" width="900">
+</p>
+<p align="center"><sub>Rustonic playing four tracks. The audio is synthetic demo material.</sub></p>
+
+> **Status: pre-alpha.** Rustonic opens a window where you can drop in audio files, play them on a timeline, and balance them in a mixer with level meters. You cannot record, edit clips, use plugins or save projects yet, so it is not ready for making music. It is ready for contributors. See the [roadmap](ROADMAP.md) for what comes next.
 
 ## What is working and what is planned
 
@@ -25,7 +30,11 @@ Rustonic is a digital audio workstation for Windows, Linux and macOS. It is writ
 | Design tokens with WCAG contrast checks | Working, tested |
 | Audio output on a real-time audio thread | Working, tested. Verified on Linux with a virtual device; needs testing on real hardware, and on Windows and macOS |
 | Playing WAV, FLAC, MP3 and Ogg Vorbis files | Working, tested |
-| Window with transport and mixer | Next, [milestone 1](ROADMAP.md) |
+| Window: transport, tempo, waveform timeline with seeking | Working. Tested on Linux; Windows and macOS builds pass CI but have not been run by hand |
+| Mixer: volume, pan, mute and level meters for every track | Working, tested |
+| Adding audio files by drag and drop, a file dialog, or the command line | Command line tested. Drag and drop and the dialog are implemented but not yet tested on every system |
+| Choosing the output device and buffer size | Planned. The default device is used |
+| Undo and redo of mixer edits | Planned |
 | Session View and Arrangement View | Planned |
 | Audio and MIDI clips, automation | Planned |
 | CLAP hosting | Planned |
@@ -36,11 +45,28 @@ Rustonic is a digital audio workstation for Windows, Linux and macOS. It is writ
 ## Try it
 
 ```sh
+cargo run --release                            # open the window, then drop audio files onto it
+cargo run --release -- song.flac drums.wav     # open the window with these files
+```
+
+The same engine is available without a window:
+
+```sh
 cargo run --release -- devices                 # list output devices
 cargo run --release -- tone                    # 2 seconds of 440 Hz
 cargo run --release -- play song.flac          # play a file with a level meter
 cargo run --release -- render in.wav out.wav   # mix to a file, no sound card needed
 ```
+
+### Keyboard
+
+| Key | Action |
+| --- | --- |
+| Space | Play and pause |
+| Home | Stop and return to the start |
+| Ctrl+O (Cmd+O on macOS) | Add audio files |
+
+Double-click a fader to reset it to 0 dB, and a pan control to centre it. Click anywhere on the ruler or a track to move the playhead.
 
 ## Plugins
 
@@ -68,7 +94,7 @@ Platform notes:
 
 - **Windows:** install the "Desktop development with C++" workload from Visual Studio Build Tools.
 - **macOS:** install the Xcode command line tools with `xcode-select --install`.
-- **Linux:** install a C toolchain, `pkg-config` and the ALSA headers: `sudo apt install build-essential pkg-config libasound2-dev` on Debian and Ubuntu, or `sudo dnf install alsa-lib-devel` on Fedora.
+- **Linux:** the window needs a desktop session with OpenGL (X11 or Wayland). To build, install a C toolchain, `pkg-config` and the ALSA headers: `sudo apt install build-essential pkg-config libasound2-dev` on Debian and Ubuntu, or `sudo dnf install alsa-lib-devel` on Fedora.
 
 ## Project layout
 
@@ -80,6 +106,8 @@ crates/
   rustonic-project/       project format and undo/redo
   rustonic-app/           the desktop application (binary: rustonic)
 assets/branding/          logo, banner, social preview, icons
+assets/fonts/             Inter and JetBrains Mono (SIL Open Font License)
+assets/screenshots/       screenshots used in this README
 docs/                     architecture, plugin hosting, design system
 ```
 
@@ -90,6 +118,10 @@ Read [docs/architecture.md](docs/architecture.md) for how the audio thread and t
 Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and look for issues labelled `good first issue`. Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## Credits
+
+The interface uses [Inter](https://github.com/rsms/inter) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), both under the SIL Open Font License. The window is built with [egui](https://github.com/emilk/egui), audio output uses [cpal](https://github.com/RustAudio/cpal), and decoding uses [Symphonia](https://github.com/pdeljanov/Symphonia).
 
 ## License
 
