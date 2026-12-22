@@ -34,7 +34,7 @@ Rustonic is a digital audio workstation for Windows, Linux and macOS. It is writ
 | Mixer: volume, pan, mute and level meters for every track | Working, tested |
 | Adding audio files by drag and drop, a file dialog, or the command line | Command line tested. Drag and drop and the dialog are implemented but not yet tested on every system |
 | Choosing the output device and buffer size | Planned. The default device is used |
-| Undo and redo of mixer edits | Planned |
+| Undo and redo for volume, pan, mute, tempo, and adding or removing tracks | Working, tested. A whole fader drag is one step |
 | Session View and Arrangement View | Planned |
 | Audio and MIDI clips, automation | Planned |
 | CLAP hosting | Planned |
@@ -65,8 +65,10 @@ cargo run --release -- render in.wav out.wav   # mix to a file, no sound card ne
 | Space | Play and pause |
 | Home | Stop and return to the start |
 | Ctrl+O (Cmd+O on macOS) | Add audio files |
+| Ctrl+Z (Cmd+Z) | Undo |
+| Ctrl+Shift+Z or Ctrl+Y (Cmd+Shift+Z) | Redo |
 
-Double-click a fader to reset it to 0 dB, and a pan control to centre it. Click anywhere on the ruler or a track to move the playhead.
+Every change to the mixer, the tempo and the track list can be undone, and the Undo and Redo buttons say what they will undo. Use the Remove button under a track to take it out. Double-click a fader to reset it to 0 dB, and a pan control to centre it. Click anywhere on the ruler or a track to move the playhead.
 
 ## Plugins
 

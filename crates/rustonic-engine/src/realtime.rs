@@ -29,8 +29,18 @@ pub enum Command {
     /// Move the playhead, in samples.
     Seek(u64),
     SetTempo(f64),
-    /// Adds an empty track. Ignored when [`MAX_TRACKS`] is reached.
+    /// Adds an empty track at the end. Ignored when [`MAX_TRACKS`] is reached.
     AddTrack,
+    /// Inserts an empty track at `index`, moving later tracks up. Ignored when the engine is
+    /// full or `index` is past the end.
+    InsertTrack {
+        index: usize,
+    },
+    /// Removes the track at `index`, moving later tracks down. Its clip is handed back to the
+    /// control thread to be freed there.
+    RemoveTrack {
+        index: usize,
+    },
     SetTrackGain {
         track: usize,
         gain: f32,
@@ -183,9 +193,25 @@ impl AudioCore {
             Command::Seek(samples) => self.engine.transport.seek(samples),
             Command::SetTempo(bpm) => self.engine.transport.set_tempo_bpm(bpm),
             Command::AddTrack => {
-                // Never grow the vector here: growing would allocate.
-                if self.engine.tracks.len() < self.engine.tracks.capacity() {
+                // Never grow the vector here: growing would allocate. Room for MAX_TRACKS was
+                // reserved when the engine was created.
+                if self.engine.tracks.len() < MAX_TRACKS {
                     self.engine.tracks.push(EngineTrack::default());
+                }
+            }
+            Command::InsertTrack { index } => {
+                let tracks = &mut self.engine.tracks;
+                if tracks.len() < MAX_TRACKS && index <= tracks.len() {
+                    tracks.insert(index, EngineTrack::default());
+                }
+            }
+            Command::RemoveTrack { index } => {
+                if index < self.engine.tracks.len() {
+                    let removed = self.engine.tracks.remove(index);
+                    if let Some(clip) = removed.clip {
+                        // Freed on the control thread. See `SetClip` for the full-queue case.
+                        let _ = self.garbage.push(clip);
+                    }
                 }
             }
             Command::SetTrackGain { track, gain } => {
@@ -346,6 +372,64 @@ mod tests {
         let mut out = vec![0.0_f32; 16];
         core.process(&mut out);
         assert_eq!(handle.collect_garbage(), 1);
+    }
+
+    #[test]
+    fn removing_a_track_returns_its_clip_and_shifts_the_rest() {
+        let (mut handle, mut core) = channel(48_000.0);
+        for _ in 0..3 {
+            handle.send(Command::AddTrack).unwrap();
+        }
+        // Only the third track has a clip.
+        handle
+            .send(Command::SetClip {
+                track: 2,
+                clip: Some(clip(100)),
+            })
+            .unwrap();
+        handle.send(Command::Play).unwrap();
+        let mut out = vec![0.0_f32; 16];
+        core.process(&mut out);
+        assert!(out[0] > 0.5);
+
+        handle.send(Command::RemoveTrack { index: 0 }).unwrap();
+        core.process(&mut out);
+        assert_eq!(core.engine.tracks.len(), 2);
+        // The clip moved from track 2 to track 1 and still plays.
+        assert!(core.engine.tracks[1].clip.is_some());
+
+        handle.send(Command::RemoveTrack { index: 1 }).unwrap();
+        core.process(&mut out);
+        assert_eq!(handle.collect_garbage(), 1);
+        assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn inserting_a_track_shifts_later_tracks_up() {
+        let (mut handle, mut core) = channel(48_000.0);
+        handle.send(Command::AddTrack).unwrap();
+        handle
+            .send(Command::SetClip {
+                track: 0,
+                clip: Some(clip(10)),
+            })
+            .unwrap();
+        handle.send(Command::InsertTrack { index: 0 }).unwrap();
+        let mut out = vec![0.0_f32; 8];
+        core.process(&mut out);
+        assert_eq!(core.engine.tracks.len(), 2);
+        assert!(core.engine.tracks[0].clip.is_none());
+        assert!(core.engine.tracks[1].clip.is_some());
+    }
+
+    #[test]
+    fn bad_insert_and_remove_indexes_are_ignored() {
+        let (mut handle, mut core) = channel(48_000.0);
+        handle.send(Command::InsertTrack { index: 5 }).unwrap();
+        handle.send(Command::RemoveTrack { index: 0 }).unwrap();
+        let mut out = vec![0.0_f32; 8];
+        core.process(&mut out);
+        assert!(core.engine.tracks.is_empty());
     }
 
     #[test]

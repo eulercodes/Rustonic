@@ -51,7 +51,7 @@ Create the pipe with `mkfifo /tmp/audio.fifo` and read from it at 192000 bytes p
 
 ### Sending input
 
-With a virtual display running, `xdotool` can click and type into the window, and `import -window root shot.png` (from ImageMagick) captures it. This was used to check that clicking Play, seeking on the timeline, Space, Home and Mute all work.
+With a virtual display running, `xdotool` can click and type into the window, and `import -window root shot.png` (from ImageMagick) captures it. This was used to check that clicking Play, seeking on the timeline, Space, Home, Mute, dragging faders, Remove, Undo and Redo all work. When dragging, pause for a few milliseconds between pointer moves (`sleep 0.08`) or the window sees only the final position.
 
 ## Writing code for the window
 

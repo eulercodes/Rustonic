@@ -56,7 +56,7 @@ The window lives in `rustonic-app/src/gui/`. The rule is that logic and drawing 
 
 | Module | Role |
 | --- | --- |
-| `session.rs` | What the window shows and edits: tracks, clips, tempo. Talks to the audio thread through an `EngineHandle`. No drawing code, so it is unit tested. Can be attached to a new engine later (for example after a device change) and resends everything. |
+| `session.rs` | What the window edits: the `Project`, its undo history and the decoded clips. Sends every change to the audio thread through an `EngineHandle`. No drawing code, so it is unit tested. Can be attached to a new engine later (for example after a device change) and resends everything. |
 | `loader.rs` | Decodes files on background threads, converts them to the engine's sample rate, and builds waveform overviews. Results are returned in request order. |
 | `waveform.rs`, `meter.rs`, `format.rs` | Pure helpers: waveform overviews, meter ballistics, text for readouts. |
 | `style.rs` | Applies the design tokens, fonts and focus ring to egui. |
@@ -67,7 +67,11 @@ The window repaints about 60 times a second while audio plays or a meter is movi
 
 ## Undo and redo
 
-Every user-visible edit is a `Command` with `apply` and `revert`. The UI executes commands through `History`, which also gives us a natural place to forward the same change to the audio thread.
+Every user-visible change to the project is an `Edit` (in `rustonic-project`): a plain value that stores both the old and the new setting, such as `Gain { track, old, new }` or `RemoveTrack { index, track }`. An edit knows how to apply and revert itself, so undo needs no other bookkeeping.
+
+`History` keeps the undo and redo stacks. Edits to the same value of the same track that arrive within 0.6 seconds of each other are merged into one step, which is what makes a whole fader drag a single undo. A drag that ends where it began leaves nothing to undo, and a new edit clears the redo stack.
+
+The window never changes the project directly. `Session::edit` applies the edit to the `Project`, records it, and sends the matching command to the audio thread. `undo` and `redo` do the same in the other direction, so the project and the engine cannot disagree. Removing a track hands its clip back to the control thread like any other retired clip, and `Session` keeps decoded clips by file path so that undoing a removal does not decode the file again.
 
 ## Testing
 

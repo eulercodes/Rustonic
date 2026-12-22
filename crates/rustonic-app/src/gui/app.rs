@@ -22,8 +22,15 @@ const HEADER_WIDTH: f32 = 168.0;
 const LANE_HEIGHT: f32 = 76.0;
 const RULER_HEIGHT: f32 = 26.0;
 const STRIP_WIDTH: f32 = 112.0;
-const FADER_HEIGHT: f32 = 140.0;
-const MIXER_HEIGHT: f32 = 330.0;
+const FADER_HEIGHT: f32 = 122.0;
+const MIXER_HEIGHT: f32 = 346.0;
+
+/// The modifier key in shortcut text.
+const MOD_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
 
 /// Developer feature: `RUSTONIC_SCREENSHOT=out.png` saves a picture of the window and exits.
 /// `RUSTONIC_SCREENSHOT_SEEK=5.0` moves the playhead first, and `RUSTONIC_SCREENSHOT_PLAY=1`
@@ -111,7 +118,7 @@ impl RustonicApp {
             });
     }
 
-    fn collect_loaded(&mut self) {
+    fn collect_loaded(&mut self, now: f64) {
         for result in self.loader.poll() {
             match result {
                 LoadResult::Loaded { path, clip } => {
@@ -120,8 +127,8 @@ impl RustonicApp {
                         .and_then(|s| s.to_str())
                         .unwrap_or("Track")
                         .to_string();
-                    match self.session.add_track(name) {
-                        Some(index) => self.session.set_clip(index, clip),
+                    match self.session.add_clip_track(name, path, clip, now) {
+                        Some(_) => {}
                         None => {
                             self.notice = Some(
                                 "Rustonic supports up to 64 tracks. This file was not added."
@@ -163,11 +170,21 @@ impl RustonicApp {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Home)) {
                 self.session.stop();
             }
+            // Redo first: Ctrl+Shift+Z must not be taken as a plain Ctrl+Z.
+            let redo = ctx.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y)
+            });
+            if redo {
+                self.session.redo();
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+                self.session.undo();
+            }
         }
     }
 
     fn update_meters(&mut self, dt: f32, now: f64) {
-        while self.track_meters.len() < self.session.tracks.len() {
+        while self.track_meters.len() < self.session.track_count() {
             self.track_meters.push((Meter::default(), Meter::default()));
         }
         let (left, right) = self.session.master_peaks();
@@ -225,11 +242,11 @@ impl RustonicApp {
             readout(
                 ui,
                 "Bar",
-                &format::bar_beat(position, self.session.tempo_bpm),
+                &format::bar_beat(position, self.session.tempo_bpm()),
                 56.0,
             );
 
-            let mut bpm = self.session.tempo_bpm;
+            let mut bpm = self.session.tempo_bpm();
             Frame::new()
                 .fill(color(theme::BACKGROUND))
                 .corner_radius(CornerRadius::same(CONTROL_RADIUS))
@@ -258,10 +275,13 @@ impl RustonicApp {
                             )
                         });
                         if response.changed() {
-                            self.session.set_tempo(bpm);
+                            self.session.set_tempo(bpm, now);
                         }
                     });
                 });
+
+            ui.add_space(space::M);
+            self.undo_redo_buttons(ui);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.audio_status(ui);
@@ -273,6 +293,32 @@ impl RustonicApp {
                 widgets::meter_horizontal(ui, Vec2::new(150.0, 18.0), left, right, "Master level");
             });
         });
+    }
+
+    fn undo_redo_buttons(&mut self, ui: &mut Ui) {
+        let undo_hint = match self.session.undo_label() {
+            Some(what) => format!("Undo {what} ({MOD_KEY}+Z)"),
+            None => "Nothing to undo".to_string(),
+        };
+        let undo = ui
+            .add_enabled(self.session.can_undo(), egui::Button::new("Undo"))
+            .on_hover_text(undo_hint.clone())
+            .on_disabled_hover_text(undo_hint);
+        if undo.clicked() {
+            self.session.undo();
+        }
+
+        let redo_hint = match self.session.redo_label() {
+            Some(what) => format!("Redo {what} ({MOD_KEY}+Shift+Z)"),
+            None => "Nothing to redo".to_string(),
+        };
+        let redo = ui
+            .add_enabled(self.session.can_redo(), egui::Button::new("Redo"))
+            .on_hover_text(redo_hint.clone())
+            .on_disabled_hover_text(redo_hint);
+        if redo.clicked() {
+            self.session.redo();
+        }
     }
 
     fn audio_status(&mut self, ui: &mut Ui) {
@@ -312,7 +358,7 @@ impl RustonicApp {
     fn timeline(&mut self, ui: &mut Ui, now: f64) {
         self.notice_bar(ui);
 
-        if self.session.tracks.is_empty() {
+        if self.session.track_count() == 0 {
             self.empty_state(ui);
             return;
         }
@@ -336,7 +382,7 @@ impl RustonicApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for index in 0..self.session.tracks.len() {
+                for index in 0..self.session.track_count() {
                     let (row, _) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), LANE_HEIGHT),
                         Sense::hover(),
@@ -373,7 +419,7 @@ impl RustonicApp {
     }
 
     fn paint_header(&self, ui: &Ui, header: Rect, index: usize) {
-        let track = &self.session.tracks[index];
+        let track = self.session.track(index);
         let painter = ui.painter_at(header);
         painter.rect_filled(
             header,
@@ -388,7 +434,7 @@ impl RustonicApp {
             FontId::proportional(13.0),
             color(theme::TEXT),
         );
-        if let Some(clip) = &track.clip {
+        if let Some(clip) = self.session.clip(index) {
             painter.text(
                 Pos2::new(left, header.top() + space::M + 20.0),
                 Align2::LEFT_TOP,
@@ -413,7 +459,7 @@ impl RustonicApp {
     }
 
     fn paint_lane(&self, ui: &Ui, lane: Rect, index: usize, timeline_seconds: f64, position: f64) {
-        let track = &self.session.tracks[index];
+        let track = self.session.track(index);
         let painter = ui.painter_at(lane);
         painter.rect_filled(
             lane,
@@ -422,7 +468,7 @@ impl RustonicApp {
         );
 
         let pixels_per_second = f64::from(lane.width()) / timeline_seconds;
-        if let Some(clip) = &track.clip {
+        if let Some(clip) = self.session.clip(index) {
             let clip_width = (clip.duration_seconds * pixels_per_second) as f32;
             let clip_rect = Rect::from_min_size(
                 Pos2::new(lane.left(), lane.top() + 3.0),
@@ -539,8 +585,14 @@ impl RustonicApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        for index in 0..self.session.tracks.len() {
-                            self.strip(ui, index, now);
+                        let mut to_remove = None;
+                        for index in 0..self.session.track_count() {
+                            if self.strip(ui, index, now) {
+                                to_remove = Some(index);
+                            }
+                        }
+                        if let Some(index) = to_remove {
+                            self.session.remove_track(index, now);
                         }
                         ui.add_space(space::S);
                         ui.vertical(|ui| {
@@ -555,7 +607,9 @@ impl RustonicApp {
         });
     }
 
-    fn strip(&mut self, ui: &mut Ui, index: usize, now: f64) {
+    /// Draws one channel strip. Returns true if the user asked to remove the track.
+    fn strip(&mut self, ui: &mut Ui, index: usize, now: f64) -> bool {
+        let mut remove_requested = false;
         Frame::new()
             .fill(color(theme::SURFACE_RAISED))
             .stroke(Stroke::new(1.0, color(theme::BORDER)))
@@ -566,13 +620,10 @@ impl RustonicApp {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = space::XS + 2.0;
 
-                    let (name, file) = {
-                        let track = &self.session.tracks[index];
-                        (
-                            track.name.clone(),
-                            track.clip.as_ref().map(|c| c.file_name.clone()),
-                        )
-                    };
+                    let (name, file) = (
+                        self.session.track(index).name.clone(),
+                        self.session.clip(index).map(|c| c.file_name.clone()),
+                    );
                     ui.add(
                         egui::Label::new(RichText::new(&name).color(color(theme::TEXT))).truncate(),
                     );
@@ -586,7 +637,7 @@ impl RustonicApp {
                     );
 
                     // Fader and meter side by side.
-                    let mut gain_db = self.session.tracks[index].gain_db;
+                    let mut gain_db = self.session.track(index).gain_db;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().slider_width = FADER_HEIGHT;
                         let response = ui
@@ -600,7 +651,7 @@ impl RustonicApp {
                             gain_db = 0.0;
                         }
                         if response.changed() || response.double_clicked() {
-                            self.session.set_gain_db(index, gain_db);
+                            self.session.set_gain_db(index, gain_db, now);
                         }
                         ui.add_space(space::S);
                         let (left, right) = &mut self.track_meters[index];
@@ -615,14 +666,14 @@ impl RustonicApp {
                     });
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new(format::db(self.session.tracks[index].gain_db))
+                            RichText::new(format::db(self.session.track(index).gain_db))
                                 .monospace()
                                 .size(12.0),
                         );
                     });
 
                     // Pan.
-                    let mut pan = self.session.tracks[index].pan;
+                    let mut pan = self.session.track(index).pan;
                     ui.spacing_mut().slider_width = STRIP_WIDTH - 8.0;
                     let response = ui
                         .add(
@@ -635,13 +686,13 @@ impl RustonicApp {
                         pan = 0.0;
                     }
                     if response.changed() || response.double_clicked() {
-                        self.session.set_pan(index, pan);
+                        self.session.set_pan(index, pan, now);
                     }
                     ui.vertical_centered(|ui| {
                         ui.label(
                             RichText::new(format!(
                                 "Pan {}",
-                                format::pan(self.session.tracks[index].pan)
+                                format::pan(self.session.track(index).pan)
                             ))
                             .monospace()
                             .size(12.0)
@@ -650,16 +701,35 @@ impl RustonicApp {
                     });
 
                     // Mute.
-                    let mut muted = self.session.tracks[index].muted;
+                    let mut muted = self.session.track(index).muted;
                     let label = if muted { "Muted" } else { "Mute" };
-                    let response =
-                        ui.add_sized([STRIP_WIDTH, 26.0], egui::Button::selectable(muted, label));
+                    let response = ui.add_sized(
+                        [STRIP_WIDTH, 26.0],
+                        egui::Button::new(label).selected(muted),
+                    );
                     if response.clicked() {
                         muted = !muted;
-                        self.session.set_muted(index, muted);
+                        self.session.set_muted(index, muted, now);
+                    }
+
+                    let remove = ui
+                        .add_sized(
+                            [STRIP_WIDTH, 22.0],
+                            egui::Button::new(
+                                RichText::new("Remove")
+                                    .size(11.0)
+                                    .color(color(theme::TEXT_MUTED)),
+                            ),
+                        )
+                        .on_hover_text(format!(
+                            "Remove {name} from the project. You can undo this."
+                        ));
+                    if remove.clicked() {
+                        remove_requested = true;
                     }
                 });
             });
+        remove_requested
     }
 
     fn master_strip(&mut self, ui: &mut Ui, now: f64) {
@@ -793,7 +863,7 @@ impl eframe::App for RustonicApp {
         self.last_time = Some(now);
 
         self.handle_input(&ctx);
-        self.collect_loaded();
+        self.collect_loaded(now);
         self.session.poll();
         self.update_meters(dt, now);
 

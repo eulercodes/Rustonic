@@ -1,9 +1,13 @@
-//! What the window shows and edits: tracks, clips, tempo and the connection to the audio engine.
+//! What the window shows and edits: the project, its undo history, the decoded clips, and the
+//! connection to the audio engine.
 //!
 //! `Session` holds no drawing code, so all of its behaviour is tested without a window or a
 //! sound card. It talks to the audio thread only through an [`EngineHandle`].
 
 use rustonic_engine::{AudioBuffer, Command, EngineHandle, SharedState, MAX_TRACKS};
+use rustonic_project::{Edit, History, Project, TrackState};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,31 +36,29 @@ pub struct ClipView {
     pub duration_seconds: f64,
 }
 
-pub struct TrackView {
-    pub name: String,
-    pub gain_db: f32,
-    pub pan: f32,
-    pub muted: bool,
-    pub clip: Option<ClipView>,
-}
-
-impl TrackView {
-    fn new(name: String) -> Self {
-        Self {
-            name,
-            gain_db: 0.0,
-            pan: 0.0,
-            muted: false,
-            clip: None,
-        }
+/// The value to send to the engine: the old one when undoing, the new one otherwise.
+fn pick<T>(reverse: bool, old: T, new: T) -> T {
+    if reverse {
+        old
+    } else {
+        new
     }
 }
 
+/// Everything the window edits: a [`Project`] (the part that is saved), the undo history, the
+/// decoded audio for each clip, and the connection to the audio engine.
+///
+/// All changes go through [`Session::edit`], which updates the project, records the change for
+/// undo, and sends the matching command to the audio thread. Undo and redo do the same in
+/// reverse, so the project and the engine never disagree.
 pub struct Session {
     handle: Option<EngineHandle>,
     sample_rate: u32,
-    pub tempo_bpm: f64,
-    pub tracks: Vec<TrackView>,
+    project: Project,
+    history: History,
+    /// Decoded audio by file path. Clips stay here after their track is removed, so that undoing
+    /// the removal does not need to decode the file again.
+    clips: HashMap<PathBuf, ClipView>,
 }
 
 impl Session {
@@ -65,8 +67,9 @@ impl Session {
         Self {
             handle: None,
             sample_rate: 48_000,
-            tempo_bpm: 120.0,
-            tracks: Vec::new(),
+            project: Project::new("Untitled"),
+            history: History::new(),
+            clips: HashMap::new(),
         }
     }
 
@@ -80,31 +83,45 @@ impl Session {
         self.sample_rate
     }
 
+    // ---- reading the project ----
+
+    pub fn tempo_bpm(&self) -> f64 {
+        self.project.tempo_bpm
+    }
+
+    pub fn track_count(&self) -> usize {
+        self.project.tracks.len()
+    }
+
+    pub fn track(&self, index: usize) -> &TrackState {
+        &self.project.tracks[index]
+    }
+
+    /// The decoded clip that track `index` plays, if it has one and it has been loaded.
+    pub fn clip(&self, index: usize) -> Option<&ClipView> {
+        let path = self.project.tracks.get(index)?.clip_path.as_ref()?;
+        self.clips.get(path)
+    }
+
+    // ---- connecting to the engine ----
+
     /// Connects the session to a running engine and sends it everything in the session,
     /// converting clips to the engine's sample rate when it differs.
     pub fn attach(&mut self, handle: EngineHandle, sample_rate: u32) {
         self.handle = Some(handle);
         self.sample_rate = sample_rate;
 
-        for track in &mut self.tracks {
-            if let Some(clip) = &mut track.clip {
-                if clip.engine_clip.sample_rate() != sample_rate {
-                    clip.engine_clip = Arc::new(clip.source.resampled(sample_rate));
-                    clip.duration_seconds = clip.engine_clip.duration_seconds();
-                }
+        for clip in self.clips.values_mut() {
+            if clip.engine_clip.sample_rate() != sample_rate {
+                clip.engine_clip = Arc::new(clip.source.resampled(sample_rate));
+                clip.duration_seconds = clip.engine_clip.duration_seconds();
             }
         }
 
-        self.send(Command::SetTempo(self.tempo_bpm));
-        for index in 0..self.tracks.len() {
+        self.send(Command::SetTempo(self.project.tempo_bpm));
+        for index in 0..self.project.tracks.len() {
             self.send(Command::AddTrack);
-            self.push_track_settings(index);
-            if let Some(clip) = self.tracks[index].clip.clone() {
-                self.send(Command::SetClip {
-                    track: index,
-                    clip: Some(clip.engine_clip),
-                });
-            }
+            self.push_track(index);
         }
     }
 
@@ -139,69 +156,166 @@ impl Session {
         }
     }
 
-    fn push_track_settings(&mut self, index: usize) {
-        let track = &self.tracks[index];
+    /// Sends one track's settings and clip to the engine track at the same index.
+    fn push_track(&mut self, index: usize) {
+        let track = &self.project.tracks[index];
         let (gain, pan, muted) = (db_to_gain(track.gain_db), track.pan, track.muted);
+        let clip = self.clip(index).map(|c| Arc::clone(&c.engine_clip));
         self.send(Command::SetTrackGain { track: index, gain });
         self.send(Command::SetTrackPan { track: index, pan });
         self.send(Command::SetTrackMuted {
             track: index,
             muted,
         });
+        if let Some(clip) = clip {
+            self.send(Command::SetClip {
+                track: index,
+                clip: Some(clip),
+            });
+        }
     }
+
+    // ---- editing ----
 
     pub fn can_add_track(&self) -> bool {
-        self.tracks.len() < MAX_TRACKS
+        self.project.tracks.len() < MAX_TRACKS
     }
 
-    /// Adds an empty track and returns its index, or `None` when the engine is full.
-    pub fn add_track(&mut self, name: impl Into<String>) -> Option<usize> {
+    /// Applies an edit, records it for undo, and sends it to the engine. `now` is a clock in
+    /// seconds, used to merge the small edits of a drag into one undo step.
+    pub fn edit(&mut self, edit: Edit, now: f64) -> bool {
+        if !edit.apply(&mut self.project) {
+            return false;
+        }
+        self.mirror_to_engine(&edit, false);
+        self.history.record(edit, now);
+        true
+    }
+
+    /// Brings the engine in line with an edit that has just been applied to the project
+    /// (`reverse` false) or reverted (`reverse` true).
+    fn mirror_to_engine(&mut self, edit: &Edit, reverse: bool) {
+        match edit {
+            Edit::Tempo { old, new } => self.send(Command::SetTempo(pick(reverse, *old, *new))),
+            Edit::Gain { track, old, new } => self.send(Command::SetTrackGain {
+                track: *track,
+                gain: db_to_gain(pick(reverse, *old, *new)),
+            }),
+            Edit::Pan { track, old, new } => self.send(Command::SetTrackPan {
+                track: *track,
+                pan: pick(reverse, *old, *new),
+            }),
+            Edit::Muted { track, old, new } => self.send(Command::SetTrackMuted {
+                track: *track,
+                muted: pick(reverse, *old, *new),
+            }),
+            Edit::AddTrack { index, .. } if !reverse => self.insert_engine_track(*index),
+            Edit::RemoveTrack { index, .. } if reverse => self.insert_engine_track(*index),
+            Edit::AddTrack { index, .. } | Edit::RemoveTrack { index, .. } => {
+                self.send(Command::RemoveTrack { index: *index });
+            }
+        }
+    }
+
+    fn insert_engine_track(&mut self, index: usize) {
+        self.send(Command::InsertTrack { index });
+        self.push_track(index);
+    }
+
+    /// Adds a track that plays `clip`, loaded from `path`. Returns its index, or `None` when
+    /// the engine is full.
+    pub fn add_clip_track(
+        &mut self,
+        name: impl Into<String>,
+        path: PathBuf,
+        clip: ClipView,
+        now: f64,
+    ) -> Option<usize> {
         if !self.can_add_track() {
             return None;
         }
-        self.tracks.push(TrackView::new(name.into()));
-        self.send(Command::AddTrack);
-        Some(self.tracks.len() - 1)
+        self.clips.insert(path.clone(), clip);
+        let mut track = TrackState::new(name);
+        track.clip_path = Some(path);
+        let index = self.project.tracks.len();
+        self.edit(Edit::AddTrack { index, track }, now);
+        Some(index)
     }
 
-    pub fn set_clip(&mut self, track: usize, clip: ClipView) {
-        let Some(view) = self.tracks.get_mut(track) else {
-            return;
-        };
-        let engine_clip = Arc::clone(&clip.engine_clip);
-        view.clip = Some(clip);
-        self.send(Command::SetClip {
-            track,
-            clip: Some(engine_clip),
-        });
-    }
-
-    pub fn set_gain_db(&mut self, track: usize, db: f32) {
-        if let Some(view) = self.tracks.get_mut(track) {
-            view.gain_db = db.clamp(MIN_DB, MAX_DB);
-            let gain = db_to_gain(view.gain_db);
-            self.send(Command::SetTrackGain { track, gain });
+    pub fn remove_track(&mut self, index: usize, now: f64) {
+        if let Some(track) = self.project.tracks.get(index).cloned() {
+            self.edit(Edit::RemoveTrack { index, track }, now);
         }
     }
 
-    pub fn set_pan(&mut self, track: usize, pan: f32) {
-        if let Some(view) = self.tracks.get_mut(track) {
-            view.pan = pan.clamp(-1.0, 1.0);
-            let pan = view.pan;
-            self.send(Command::SetTrackPan { track, pan });
+    pub fn set_gain_db(&mut self, track: usize, db: f32, now: f64) {
+        if let Some(old) = self.project.tracks.get(track).map(|t| t.gain_db) {
+            let new = db.clamp(MIN_DB, MAX_DB);
+            self.edit(Edit::Gain { track, old, new }, now);
         }
     }
 
-    pub fn set_muted(&mut self, track: usize, muted: bool) {
-        if let Some(view) = self.tracks.get_mut(track) {
-            view.muted = muted;
-            self.send(Command::SetTrackMuted { track, muted });
+    pub fn set_pan(&mut self, track: usize, pan: f32, now: f64) {
+        if let Some(old) = self.project.tracks.get(track).map(|t| t.pan) {
+            let new = pan.clamp(-1.0, 1.0);
+            self.edit(Edit::Pan { track, old, new }, now);
         }
     }
 
-    pub fn set_tempo(&mut self, bpm: f64) {
-        self.tempo_bpm = bpm.clamp(20.0, 999.0);
-        self.send(Command::SetTempo(self.tempo_bpm));
+    pub fn set_muted(&mut self, track: usize, muted: bool, now: f64) {
+        if let Some(old) = self.project.tracks.get(track).map(|t| t.muted) {
+            self.edit(
+                Edit::Muted {
+                    track,
+                    old,
+                    new: muted,
+                },
+                now,
+            );
+        }
+    }
+
+    pub fn set_tempo(&mut self, bpm: f64, now: f64) {
+        let old = self.project.tempo_bpm;
+        self.edit(
+            Edit::Tempo {
+                old,
+                new: bpm.clamp(20.0, 999.0),
+            },
+            now,
+        );
+    }
+
+    // ---- undo and redo ----
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn undo_label(&self) -> Option<&'static str> {
+        self.history.undo_label()
+    }
+
+    pub fn redo_label(&self) -> Option<&'static str> {
+        self.history.redo_label()
+    }
+
+    /// Undoes the newest edit. Returns what was undone, for example "volume change".
+    pub fn undo(&mut self) -> Option<&'static str> {
+        let edit = self.history.undo(&mut self.project)?;
+        self.mirror_to_engine(&edit, true);
+        Some(edit.describe())
+    }
+
+    /// Redoes the edit that was undone last.
+    pub fn redo(&mut self) -> Option<&'static str> {
+        let edit = self.history.redo(&mut self.project)?;
+        self.mirror_to_engine(&edit, false);
+        Some(edit.describe())
     }
 
     // ---- transport ----
@@ -243,9 +357,8 @@ impl Session {
 
     /// Length of the longest clip, or 0 when there are none.
     pub fn content_seconds(&self) -> f64 {
-        self.tracks
-            .iter()
-            .filter_map(|t| t.clip.as_ref())
+        (0..self.project.tracks.len())
+            .filter_map(|i| self.clip(i))
             .map(|c| c.duration_seconds)
             .fold(0.0, f64::max)
     }
@@ -287,6 +400,8 @@ mod tests {
     use super::*;
     use rustonic_engine::{channel, AudioCore};
 
+    const RATE: u32 = 48_000;
+
     fn clip(seconds: f64, rate: u32) -> ClipView {
         let frames = (seconds * f64::from(rate)) as usize;
         let buffer = Arc::new(AudioBuffer::from_interleaved_stereo(
@@ -302,10 +417,23 @@ mod tests {
         }
     }
 
-    fn attached(rate: u32) -> (Session, AudioCore) {
-        let (handle, core) = channel(f64::from(rate));
+    /// Adds a track named `name` that plays `seconds` of constant signal. Each call uses a
+    /// distinct time so that edits are never merged by accident.
+    fn add(session: &mut Session, name: &str, seconds: f64, now: f64) -> usize {
+        session
+            .add_clip_track(
+                name,
+                PathBuf::from(format!("{name}.wav")),
+                clip(seconds, RATE),
+                now,
+            )
+            .unwrap()
+    }
+
+    fn attached() -> (Session, AudioCore) {
+        let (handle, core) = channel(f64::from(RATE));
         let mut session = Session::new();
-        session.attach(handle, rate);
+        session.attach(handle, RATE);
         (session, core)
     }
 
@@ -314,6 +442,8 @@ mod tests {
         core.process(&mut out);
         out
     }
+
+    const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
     #[test]
     fn decibels_convert_to_gain() {
@@ -327,25 +457,24 @@ mod tests {
     #[test]
     fn a_detached_session_keeps_edits_and_does_not_crash() {
         let mut session = Session::new();
-        let track = session.add_track("Drums").unwrap();
-        session.set_clip(track, clip(1.0, 48_000));
-        session.set_gain_db(track, -3.0);
+        add(&mut session, "Drums", 1.0, 0.0);
+        session.set_gain_db(0, -3.0, 1.0);
         session.play();
         assert!(!session.is_attached());
         assert!(!session.is_playing());
-        assert_eq!(session.tracks[0].gain_db, -3.0);
+        assert_eq!(session.track(0).gain_db, -3.0);
+        assert!(session.clip(0).is_some());
     }
 
     #[test]
     fn edits_reach_the_engine() {
-        let (mut session, mut core) = attached(48_000);
-        let track = session.add_track("Drums").unwrap();
-        session.set_clip(track, clip(1.0, 48_000));
-        session.set_gain_db(track, -6.0);
+        let (mut session, mut core) = attached();
+        add(&mut session, "Drums", 1.0, 0.0);
+        session.set_gain_db(0, -6.0, 1.0);
         session.play();
 
         let out = render(&mut core, 64);
-        let expected = 0.501_187 * std::f32::consts::FRAC_1_SQRT_2;
+        let expected = 0.501_187 * CENTRE;
         assert!(
             out.iter().all(|s| (s - expected).abs() < 1e-3),
             "{:?}",
@@ -356,10 +485,9 @@ mod tests {
 
     #[test]
     fn muting_silences_the_track() {
-        let (mut session, mut core) = attached(48_000);
-        let track = session.add_track("T").unwrap();
-        session.set_clip(track, clip(1.0, 48_000));
-        session.set_muted(track, true);
+        let (mut session, mut core) = attached();
+        add(&mut session, "T", 1.0, 0.0);
+        session.set_muted(0, true, 1.0);
         session.play();
         assert!(render(&mut core, 32).iter().all(|s| *s == 0.0));
     }
@@ -367,40 +495,35 @@ mod tests {
     #[test]
     fn attaching_later_sends_the_whole_session() {
         let mut session = Session::new();
-        let a = session.add_track("A").unwrap();
-        let b = session.add_track("B").unwrap();
-        session.set_clip(a, clip(1.0, 48_000));
-        session.set_clip(b, clip(1.0, 48_000));
-        session.set_muted(b, true);
-        session.set_tempo(90.0);
+        add(&mut session, "A", 1.0, 0.0);
+        add(&mut session, "B", 1.0, 1.0);
+        session.set_muted(1, true, 2.0);
+        session.set_tempo(90.0, 3.0);
 
-        let (handle, mut core) = channel(48_000.0);
-        session.attach(handle, 48_000);
+        let (handle, mut core) = channel(f64::from(RATE));
+        session.attach(handle, RATE);
         session.play();
         // Track A plays and track B is muted: one track's worth of level.
         let out = render(&mut core, 16);
-        let one_track = std::f32::consts::FRAC_1_SQRT_2;
-        assert!(out.iter().all(|s| (s - one_track).abs() < 1e-3));
+        assert!(out.iter().all(|s| (s - CENTRE).abs() < 1e-3));
         assert_eq!(session.track_peaks(1), (0.0, 0.0));
     }
 
     #[test]
     fn attaching_at_a_new_sample_rate_converts_clips() {
         let mut session = Session::new();
-        let track = session.add_track("T").unwrap();
-        session.set_clip(track, clip(1.0, 44_100));
-        let (handle, _core) = channel(48_000.0);
-        session.attach(handle, 48_000);
-        let engine_clip = &session.tracks[0].clip.as_ref().unwrap().engine_clip;
-        assert_eq!(engine_clip.sample_rate(), 48_000);
+        session.add_clip_track("T", PathBuf::from("t.wav"), clip(1.0, 44_100), 0.0);
+        let (handle, _core) = channel(f64::from(RATE));
+        session.attach(handle, RATE);
+        let engine_clip = &session.clip(0).unwrap().engine_clip;
+        assert_eq!(engine_clip.sample_rate(), RATE);
         assert!((engine_clip.len_frames() as i64 - 48_000).abs() <= 1);
     }
 
     #[test]
     fn seeking_moves_the_playhead() {
-        let (mut session, mut core) = attached(48_000);
-        let track = session.add_track("T").unwrap();
-        session.set_clip(track, clip(10.0, 48_000));
+        let (mut session, mut core) = attached();
+        add(&mut session, "T", 10.0, 0.0);
         session.seek_seconds(2.5);
         render(&mut core, 16);
         assert!((session.position_seconds() - 2.5).abs() < 0.01);
@@ -408,9 +531,8 @@ mod tests {
 
     #[test]
     fn playback_stops_at_the_end_of_the_last_clip() {
-        let (mut session, mut core) = attached(48_000);
-        let track = session.add_track("T").unwrap();
-        session.set_clip(track, clip(0.01, 48_000)); // 480 frames
+        let (mut session, mut core) = attached();
+        add(&mut session, "T", 0.01, 0.0); // 480 frames
         session.play();
         render(&mut core, 600);
         assert!(session.is_playing());
@@ -424,8 +546,7 @@ mod tests {
     fn timeline_is_at_least_ten_seconds() {
         let mut session = Session::new();
         assert_eq!(session.timeline_seconds(), 10.0);
-        let track = session.add_track("T").unwrap();
-        session.set_clip(track, clip(42.0, 48_000));
+        add(&mut session, "T", 42.0, 0.0);
         assert_eq!(session.timeline_seconds(), 42.0);
     }
 
@@ -433,19 +554,20 @@ mod tests {
     fn track_count_is_limited() {
         let mut session = Session::new();
         for i in 0..MAX_TRACKS {
-            assert!(session.add_track(format!("T{i}")).is_some());
+            add(&mut session, &format!("T{i}"), 0.1, i as f64);
         }
-        assert!(session.add_track("one too many").is_none());
+        let extra = session.add_clip_track("x", PathBuf::from("x.wav"), clip(0.1, RATE), 99.0);
+        assert!(extra.is_none());
+        assert_eq!(session.track_count(), MAX_TRACKS);
     }
 
     #[test]
     fn attaching_a_full_session_does_not_lose_commands() {
         let mut session = Session::new();
         for i in 0..MAX_TRACKS {
-            let t = session.add_track(format!("T{i}")).unwrap();
-            session.set_clip(t, clip(0.1, 48_000));
+            add(&mut session, &format!("T{i}"), 0.1, i as f64);
         }
-        let (handle, mut core) = channel(48_000.0);
+        let (handle, mut core) = channel(f64::from(RATE));
         // The audio side is not running here, so drain it from another thread as a callback would.
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&stop);
@@ -457,14 +579,139 @@ mod tests {
             }
             core
         });
-        session.attach(handle, 48_000);
+        session.attach(handle, RATE);
         session.play();
         std::thread::sleep(Duration::from_millis(30));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut core = drainer.join().unwrap();
         let out = render(&mut core, 8);
         // 64 tracks at unity gain, centre pan.
-        let expected = 64.0 * std::f32::consts::FRAC_1_SQRT_2;
+        let expected = 64.0 * CENTRE;
         assert!((out[0] - expected).abs() < 0.01, "got {}", out[0]);
+    }
+
+    // ---- undo and redo ----
+
+    #[test]
+    fn undoing_a_fader_move_changes_what_you_hear() {
+        let (mut session, mut core) = attached();
+        add(&mut session, "T", 10.0, 0.0);
+        session.set_gain_db(0, -6.0, 5.0);
+        session.play();
+        let quiet = render(&mut core, 8)[0];
+        assert!((quiet - 0.501_187 * CENTRE).abs() < 1e-3);
+
+        assert_eq!(session.undo(), Some("volume change"));
+        let loud = render(&mut core, 8)[0];
+        assert!((loud - CENTRE).abs() < 1e-3);
+        assert_eq!(session.track(0).gain_db, 0.0);
+
+        assert_eq!(session.redo(), Some("volume change"));
+        assert!((render(&mut core, 8)[0] - quiet).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_whole_fader_drag_undoes_in_one_step() {
+        let (mut session, _core) = attached();
+        add(&mut session, "T", 1.0, 0.0);
+        session.undo(); // forget the add so only the drag is in the history
+        add(&mut session, "T", 1.0, 100.0);
+        for i in 1..=40 {
+            session.set_gain_db(0, -(i as f32), 200.0 + f64::from(i) * 0.016);
+        }
+        assert_eq!(session.track(0).gain_db, -40.0);
+        session.undo();
+        assert_eq!(session.track(0).gain_db, 0.0);
+        assert_eq!(session.undo_label(), Some("adding a track"));
+    }
+
+    #[test]
+    fn undoing_an_added_track_removes_it_from_the_engine() {
+        let (mut session, mut core) = attached();
+        add(&mut session, "T", 10.0, 0.0);
+        session.play();
+        assert!(render(&mut core, 8)[0] > 0.5);
+
+        assert_eq!(session.undo(), Some("adding a track"));
+        assert_eq!(session.track_count(), 0);
+        assert!(render(&mut core, 8).iter().all(|s| *s == 0.0));
+
+        assert_eq!(session.redo(), Some("adding a track"));
+        assert_eq!(session.track_count(), 1);
+        assert!(render(&mut core, 8)[0] > 0.5);
+    }
+
+    #[test]
+    fn undoing_a_removal_restores_the_track_in_place_with_its_settings() {
+        let (mut session, mut core) = attached();
+        add(&mut session, "A", 10.0, 0.0);
+        add(&mut session, "B", 10.0, 1.0);
+        session.set_gain_db(1, -6.0, 2.0);
+        session.set_pan(1, 1.0, 3.0);
+        session.remove_track(0, 4.0);
+        session.play();
+        render(&mut core, 8);
+        assert_eq!(session.track_count(), 1);
+        assert_eq!(session.track(0).name, "B");
+
+        assert_eq!(session.undo(), Some("removing a track"));
+        assert_eq!(session.track_count(), 2);
+        assert_eq!(session.track(0).name, "A");
+        assert_eq!(session.track(1).name, "B");
+        render(&mut core, 8);
+        // Track A is back and plays at full level; B kept its volume and its pan.
+        let (a_left, _) = session.track_peaks(0);
+        assert!((a_left - CENTRE).abs() < 1e-3);
+        let (b_left, b_right) = session.track_peaks(1);
+        assert!(b_left < 1e-3, "B is panned hard right");
+        assert!((b_right - 0.501_187).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_removed_track_comes_back_without_decoding_again() {
+        let mut session = Session::new();
+        add(&mut session, "A", 1.0, 0.0);
+        session.remove_track(0, 1.0);
+        assert!(session.clip(0).is_none());
+        session.undo();
+        assert!(session.clip(0).is_some());
+    }
+
+    #[test]
+    fn a_new_edit_after_undo_clears_redo() {
+        let mut session = Session::new();
+        add(&mut session, "A", 1.0, 0.0);
+        session.set_muted(0, true, 1.0);
+        session.undo();
+        assert!(session.can_redo());
+        session.set_pan(0, 0.5, 2.0);
+        assert!(!session.can_redo());
+    }
+
+    #[test]
+    fn tempo_changes_can_be_undone() {
+        let (mut session, _core) = attached();
+        session.set_tempo(90.0, 0.0);
+        assert_eq!(session.tempo_bpm(), 90.0);
+        session.undo();
+        assert_eq!(session.tempo_bpm(), 120.0);
+        assert_eq!(session.undo(), None);
+    }
+
+    #[test]
+    fn undo_works_without_an_engine() {
+        let mut session = Session::new();
+        add(&mut session, "A", 1.0, 0.0);
+        session.set_gain_db(0, -9.0, 1.0);
+        assert!(session.undo().is_some());
+        assert_eq!(session.track(0).gain_db, 0.0);
+    }
+
+    #[test]
+    fn undo_and_redo_report_nothing_when_there_is_nothing() {
+        let mut session = Session::new();
+        assert_eq!(session.undo(), None);
+        assert_eq!(session.redo(), None);
+        assert_eq!(session.undo_label(), None);
     }
 }

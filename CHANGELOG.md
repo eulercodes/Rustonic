@@ -2,6 +2,19 @@
 
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.10.2] - 2026-12-22
+
+### Added
+
+- Undo and redo for volume, pan, mute, tempo, and adding or removing tracks, with Undo and Redo buttons and keyboard shortcuts. A whole fader drag is one step.
+- A Remove button on each track.
+- The audio engine can insert and remove tracks while running.
+
+### Changed
+
+- The project model and history in `rustonic-project` now use plain `Edit` values instead of command objects. Track volume is stored in decibels and tracks remember their audio file.
+- The Mute button is drawn as a framed button when off.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added

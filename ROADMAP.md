@@ -26,7 +26,8 @@ How plugins will work on every platform is explained in [docs/plugin-strategy.md
 
 ## Milestone 2: sketch, arrange and built-in devices
 
-- [ ] Undo and redo for mixer and timeline edits (the history exists; the window is not connected to it yet)
+- [x] Undo and redo for mixer, tempo and track edits
+- [ ] Undo and redo for timeline edits (once clips can be moved)
 - [ ] Session View with quantised clip launching
 - [ ] Arrangement timeline with audio clips and editing
 - [ ] Save and open projects from the interface
