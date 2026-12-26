@@ -1,6 +1,7 @@
 //! The Rustonic window.
 
 mod app;
+mod files;
 mod format;
 mod loader;
 mod meter;

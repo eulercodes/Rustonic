@@ -5,9 +5,12 @@
 //! into one step.
 
 mod edit;
+mod file;
 mod history;
+pub mod paths;
 
 pub use edit::Edit;
+pub use file::{ensure_extension, ProjectError, FILE_EXTENSION};
 pub use history::{History, MERGE_WINDOW_SECONDS};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,10 @@ use std::path::PathBuf;
 
 /// Version of the on-disk project format. Bump it when the format changes incompatibly.
 pub const FORMAT_VERSION: u32 = 1;
+
+/// Most tracks a project can hold. Must equal the audio engine's limit (the app has a test
+/// that checks this).
+pub const MAX_TRACKS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackState {

@@ -30,7 +30,11 @@ How plugins will work on every platform is explained in [docs/plugin-strategy.md
 - [ ] Undo and redo for timeline edits (once clips can be moved)
 - [ ] Session View with quantised clip launching
 - [ ] Arrangement timeline with audio clips and editing
-- [ ] Save and open projects from the interface
+- [x] Save and open projects from the interface
+- [ ] Locate a missing audio file from the interface
+- [ ] Recent projects
+- [ ] Autosave and crash recovery
+- [ ] Collect audio files into the project folder
 - [ ] Built-in sampler and subtractive synthesizer
 - [ ] Built-in EQ, compressor, delay and reverb
 - [ ] MIDI input and MIDI clips

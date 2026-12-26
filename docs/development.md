@@ -51,10 +51,14 @@ Create the pipe with `mkfifo /tmp/audio.fifo` and read from it at 192000 bytes p
 
 ### Sending input
 
-With a virtual display running, `xdotool` can click and type into the window, and `import -window root shot.png` (from ImageMagick) captures it. This was used to check that clicking Play, seeking on the timeline, Space, Home, Mute, dragging faders, Remove, Undo and Redo all work. When dragging, pause for a few milliseconds between pointer moves (`sleep 0.08`) or the window sees only the final position.
+With a virtual display running, `xdotool` can click and type into the window, and `import -window root shot.png` (from ImageMagick) captures it. This was used to check that clicking Play, seeking on the timeline, Space, Home, Mute, dragging faders, Remove, Undo and Redo all work. With a window manager running (for example `openbox`), use `xdotool mousemove --window $WID x y` so that coordinates are relative to the window, and `wmctrl -c Rustonic` to send a real close request. Keyboard shortcuts only arrive if the window has focus (`xdotool windowfocus $WID`). When dragging, pause for a few milliseconds between pointer moves (`sleep 0.08`) or the window sees only the final position.
 
 ## Writing code for the window
 
 - Put behaviour in `session.rs` or a pure helper, and test it. Keep `app.rs` to layout and drawing.
 - Colours, spacing and fonts come from `theme.rs` and `style.rs`. Do not use literal colours in widgets.
 - Every control needs a hover description or an accessible label, a visible keyboard focus ring (egui provides it from the theme), and must not rely on colour alone.
+
+### File dialogs
+
+Open, Save as and Add audio files use the operating system's file dialog (on Linux, through `xdg-desktop-portal`). A virtual display has no portal, so the dialogs return nothing at once and Rustonic shows a message saying so. To test saving and opening in automation, pass a project on the command line and press Ctrl+S: a project that already has a file saves without a dialog.

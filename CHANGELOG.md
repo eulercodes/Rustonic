@@ -2,6 +2,21 @@
 
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.16.3] - 2026-12-26
+
+### Added
+
+- Saving and opening projects (`.rustonic` files, plain JSON) from a new File menu, with Ctrl/Cmd+N, O, S and Shift+S. Audio paths are stored relative to the project so that a project folder can be moved or shared.
+- A prompt before unsaved changes are lost when starting a new project, opening another, or closing the window, and a `*` in the window title while there are unsaved changes.
+- Opening a project from the command line (`rustonic song.rustonic`) or by dropping it on the window.
+- Tracks whose audio file is missing are kept and clearly marked, instead of being lost.
+- A message when the system has no file dialog service.
+- The audio engine reports how many tracks it holds.
+
+### Changed
+
+- Add audio files is now Ctrl/Cmd+I. Ctrl/Cmd+O opens a project.
+
 ## [0.10.2] - 2026-12-22
 
 ### Added

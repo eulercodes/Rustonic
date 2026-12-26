@@ -9,7 +9,7 @@
 //! Neither side ever waits for the other.
 
 use crate::{AudioBuffer, Engine, EngineTrack};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Most tracks the engine can hold. Space is reserved at start-up so that adding a track on the
@@ -67,6 +67,7 @@ pub struct SharedState {
     peak_left: AtomicU32,
     peak_right: AtomicU32,
     playing: AtomicBool,
+    track_count: AtomicUsize,
     /// Per-track peaks, left in the high 32 bits and right in the low 32 bits, as `f32` bits.
     track_peaks: Vec<AtomicU64>,
 }
@@ -78,12 +79,18 @@ impl Default for SharedState {
             peak_left: AtomicU32::new(0),
             peak_right: AtomicU32::new(0),
             playing: AtomicBool::new(false),
+            track_count: AtomicUsize::new(0),
             track_peaks: (0..MAX_TRACKS).map(|_| AtomicU64::new(0)).collect(),
         }
     }
 }
 
 impl SharedState {
+    /// How many tracks the audio thread holds, as of the last block.
+    pub fn track_count(&self) -> usize {
+        self.track_count.load(Ordering::Relaxed)
+    }
+
     /// Peak level (left, right) of track `index` in the last block. Zero for unknown tracks.
     pub fn track_peaks(&self, index: usize) -> (f32, f32) {
         match self.track_peaks.get(index) {
@@ -262,6 +269,9 @@ impl AudioCore {
         self.shared
             .peak_right
             .store(right.to_bits(), Ordering::Relaxed);
+        self.shared
+            .track_count
+            .store(self.engine.tracks.len(), Ordering::Relaxed);
         for (track, slot) in self.engine.tracks.iter().zip(&self.shared.track_peaks) {
             let packed =
                 (u64::from(track.peak.0.to_bits()) << 32) | u64::from(track.peak.1.to_bits());
@@ -301,6 +311,17 @@ mod tests {
         assert_eq!(handle.shared().position_samples(), 32);
         let (left, right) = handle.shared().peaks();
         assert!(left > 0.5 && right > 0.5);
+    }
+
+    #[test]
+    fn the_track_count_is_published() {
+        let (mut handle, mut core) = channel(48_000.0);
+        for _ in 0..3 {
+            handle.send(Command::AddTrack).unwrap();
+        }
+        handle.send(Command::RemoveTrack { index: 1 }).unwrap();
+        core.process(&mut [0.0; 8]);
+        assert_eq!(handle.shared().track_count(), 2);
     }
 
     #[test]

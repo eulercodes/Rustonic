@@ -1,5 +1,6 @@
 //! The main window: transport bar, timeline, mixer.
 
+use super::files::{Pending, Todo};
 use super::format;
 use super::loader::{LoadResult, Loader};
 use super::meter::Meter;
@@ -13,6 +14,7 @@ use eframe::egui::{
     Order, Panel, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use rustonic_audio::AudioOutput;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -26,7 +28,7 @@ const FADER_HEIGHT: f32 = 122.0;
 const MIXER_HEIGHT: f32 = 346.0;
 
 /// The modifier key in shortcut text.
-const MOD_KEY: &str = if cfg!(target_os = "macos") {
+pub(super) const MOD_KEY: &str = if cfg!(target_os = "macos") {
     "Cmd"
 } else {
     "Ctrl"
@@ -61,16 +63,27 @@ impl ScreenshotJob {
 }
 
 pub struct RustonicApp {
-    session: Session,
-    loader: Loader,
+    pub(super) session: Session,
+    pub(super) loader: Loader,
     output: Option<AudioOutput>,
     audio_error: Option<String>,
-    notice: Option<String>,
+    pub(super) notice: Option<String>,
     master_meters: (Meter, Meter),
-    track_meters: Vec<(Meter, Meter)>,
+    pub(super) track_meters: Vec<(Meter, Meter)>,
     last_time: Option<f64>,
-    open_dialog_requested: bool,
     screenshot: Option<ScreenshotJob>,
+    /// The project file, once the project has been saved or opened.
+    pub(super) file: Option<PathBuf>,
+    /// Actions queued by menus and shortcuts, carried out after the frame is drawn.
+    pub(super) todo: Vec<Todo>,
+    /// An action waiting for the answer to "save changes?".
+    pub(super) pending: Option<Pending>,
+    pub(super) allow_close: bool,
+    /// Audio files of the opened project that are still loading.
+    pub(super) expected_clips: HashSet<PathBuf>,
+    /// Names of project audio files that could not be loaded.
+    pub(super) missing: Vec<String>,
+    pub(super) last_title: String,
 }
 
 impl RustonicApp {
@@ -87,13 +100,17 @@ impl RustonicApp {
             master_meters: (Meter::default(), Meter::default()),
             track_meters: Vec::new(),
             last_time: None,
-            open_dialog_requested: false,
             screenshot: ScreenshotJob::from_env(),
+            file: None,
+            todo: Vec::new(),
+            pending: None,
+            allow_close: false,
+            expected_clips: HashSet::new(),
+            missing: Vec::new(),
+            last_title: String::new(),
         };
         app.start_audio();
-        for file in files {
-            app.request_load(&cc.egui_ctx, file);
-        }
+        app.open_startup_files(&cc.egui_ctx, files);
         app
     }
 
@@ -110,7 +127,9 @@ impl RustonicApp {
         }
     }
 
-    fn request_load(&mut self, ctx: &egui::Context, path: PathBuf) {
+    pub(super) fn request_load(&mut self, ctx: &egui::Context, path: PathBuf) {
+        // Paths are kept absolute so that a project can store them relative to its own file.
+        let path = rustonic_project::paths::absolutize(&path);
         let ctx = ctx.clone();
         self.loader
             .request(path, self.session.sample_rate(), move || {
@@ -122,30 +141,37 @@ impl RustonicApp {
         for result in self.loader.poll() {
             match result {
                 LoadResult::Loaded { path, clip } => {
+                    if self.expected_clips.remove(&path) {
+                        // Audio for a track of the opened project.
+                        self.session.provide_clip(path, clip);
+                        continue;
+                    }
                     let name = path
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("Track")
                         .to_string();
-                    match self.session.add_clip_track(name, path, clip, now) {
-                        Some(_) => {}
-                        None => {
-                            self.notice = Some(
-                                "Rustonic supports up to 64 tracks. This file was not added."
-                                    .into(),
-                            )
-                        }
+                    if self.session.add_clip_track(name, path, clip, now).is_none() {
+                        self.notice = Some(
+                            "Rustonic supports up to 64 tracks. This file was not added.".into(),
+                        );
                     }
                 }
                 LoadResult::Failed { path, message } => {
                     let name = path
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or("the file");
-                    self.notice = Some(format!("Could not add {name}. {message}"));
+                        .unwrap_or("the file")
+                        .to_string();
+                    if self.expected_clips.remove(&path) {
+                        self.missing.push(name);
+                    } else {
+                        self.notice = Some(format!("Could not add {name}. {message}"));
+                    }
                 }
             }
         }
+        self.report_missing_files();
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -157,12 +183,14 @@ impl RustonicApp {
                 .collect()
         });
         for path in dropped {
-            self.request_load(ctx, path);
+            if super::files::is_project_file(&path) {
+                self.todo.push(Todo::Open(Some(path)));
+            } else {
+                self.request_load(ctx, path);
+            }
         }
+        self.handle_file_shortcuts(ctx);
 
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
-            self.open_dialog_requested = true;
-        }
         if !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
                 self.session.toggle_play();
@@ -195,6 +223,18 @@ impl RustonicApp {
             meters.0.update(left, dt, now);
             meters.1.update(right, dt, now);
         }
+    }
+
+    /// What to say about a track whose audio is not loaded: still loading, or not found.
+    fn missing_state(&self, index: usize) -> Option<&'static str> {
+        if !self.session.clip_is_missing(index) {
+            return None;
+        }
+        Some(if self.loader.pending() > 0 {
+            "Loading audio..."
+        } else {
+            "Audio file not found"
+        })
     }
 
     fn meters_active(&self) -> bool {
@@ -447,6 +487,26 @@ impl RustonicApp {
                 color(theme::TEXT_MUTED),
             );
         }
+        if self.session.clip(index).is_none() {
+            if let Some(path) = &track.clip_path {
+                painter.text(
+                    Pos2::new(left, header.top() + space::M + 20.0),
+                    Align2::LEFT_TOP,
+                    path.file_name().and_then(|n| n.to_str()).unwrap_or("audio"),
+                    FontId::monospace(10.0),
+                    color(theme::TEXT_MUTED),
+                );
+            }
+            if let Some(state) = self.missing_state(index) {
+                painter.text(
+                    Pos2::new(left, header.top() + space::M + 38.0),
+                    Align2::LEFT_TOP,
+                    state,
+                    FontId::proportional(11.0),
+                    color(theme::WARNING),
+                );
+            }
+        }
         if track.muted {
             painter.text(
                 Pos2::new(left, header.bottom() - space::S),
@@ -468,6 +528,22 @@ impl RustonicApp {
         );
 
         let pixels_per_second = f64::from(lane.width()) / timeline_seconds;
+        if let (Some(state), Some(path)) = (self.missing_state(index), &track.clip_path) {
+            painter.text(
+                Pos2::new(lane.left() + space::L, lane.center().y - 9.0),
+                Align2::LEFT_CENTER,
+                state,
+                FontId::proportional(12.0),
+                color(theme::WARNING),
+            );
+            painter.text(
+                Pos2::new(lane.left() + space::L, lane.center().y + 9.0),
+                Align2::LEFT_CENTER,
+                path.display().to_string(),
+                FontId::monospace(10.0),
+                color(theme::TEXT_MUTED),
+            );
+        }
         if let Some(clip) = self.session.clip(index) {
             let clip_width = (clip.duration_seconds * pixels_per_second) as f32;
             let clip_rect = Rect::from_min_size(
@@ -529,14 +605,11 @@ impl RustonicApp {
             .corner_radius(CornerRadius::same(CONTROL_RADIUS))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(message).color(color(theme::TEXT)));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Dismiss").clicked() {
-                            dismiss = true;
-                        }
-                    });
-                });
+                // The message wraps to the width of the window, with Dismiss below it.
+                ui.add(egui::Label::new(RichText::new(message).color(color(theme::TEXT))).wrap());
+                if ui.button("Dismiss").clicked() {
+                    dismiss = true;
+                }
             });
         ui.add_space(space::S);
         if dismiss {
@@ -545,11 +618,7 @@ impl RustonicApp {
     }
 
     fn empty_state(&mut self, ui: &mut Ui) {
-        let shortcut = if cfg!(target_os = "macos") {
-            "Cmd+O"
-        } else {
-            "Ctrl+O"
-        };
+        let shortcut = format!("{MOD_KEY}+I");
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.28).max(space::L));
             ui.label(
@@ -563,7 +632,7 @@ impl RustonicApp {
             );
             ui.add_space(space::M);
             if ui.button("Add audio files").clicked() {
-                self.open_dialog_requested = true;
+                self.todo.push(Todo::AddFiles);
             }
             ui.label(
                 RichText::new(format!("or press {shortcut}"))
@@ -598,7 +667,7 @@ impl RustonicApp {
                         ui.vertical(|ui| {
                             ui.add_space(space::S);
                             if ui.button("Add audio files").clicked() {
-                                self.open_dialog_requested = true;
+                                self.todo.push(Todo::AddFiles);
                             }
                         });
                     });
@@ -627,13 +696,14 @@ impl RustonicApp {
                     ui.add(
                         egui::Label::new(RichText::new(&name).color(color(theme::TEXT))).truncate(),
                     );
+                    let (label, label_color) = match (file, self.missing_state(index)) {
+                        (Some(file), _) => (file, theme::TEXT_MUTED),
+                        (None, Some(state)) => (state.to_string(), theme::WARNING),
+                        (None, None) => ("Empty".to_string(), theme::TEXT_MUTED),
+                    };
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(file.unwrap_or_else(|| "Empty".into()))
-                                .size(11.0)
-                                .color(color(theme::TEXT_MUTED)),
-                        )
-                        .truncate(),
+                        egui::Label::new(RichText::new(label).size(11.0).color(color(label_color)))
+                            .truncate(),
                     );
 
                     // Fader and meter side by side.
@@ -800,18 +870,6 @@ impl RustonicApp {
         );
     }
 
-    fn run_dialogs(&mut self, ctx: &egui::Context) {
-        if std::mem::take(&mut self.open_dialog_requested) {
-            let picked = rfd::FileDialog::new()
-                .set_title("Add audio files")
-                .add_filter("Audio files", &["wav", "flac", "mp3", "ogg", "oga"])
-                .pick_files();
-            for path in picked.unwrap_or_default() {
-                self.request_load(ctx, path);
-            }
-        }
-    }
-
     fn screenshot_step(&mut self, ctx: &egui::Context) {
         let Some(job) = &mut self.screenshot else {
             return;
@@ -862,10 +920,19 @@ impl eframe::App for RustonicApp {
             .clamp(0.0, 0.1);
         self.last_time = Some(now);
 
+        self.handle_close_request(&ctx);
         self.handle_input(&ctx);
         self.collect_loaded(now);
         self.session.poll();
         self.update_meters(dt, now);
+
+        Panel::top("menu_bar")
+            .frame(
+                Frame::new()
+                    .fill(color(theme::SURFACE))
+                    .inner_margin(Margin::symmetric(8, 2)),
+            )
+            .show(ui, |ui| self.menu_bar(ui));
 
         Panel::top("transport")
             .frame(
@@ -896,7 +963,9 @@ impl eframe::App for RustonicApp {
             .show(ui, |ui| self.timeline(ui, now));
 
         self.drop_overlay(&ctx);
-        self.run_dialogs(&ctx);
+        self.show_unsaved_dialog(&ctx);
+        self.process_todos(&ctx);
+        self.update_title(&ctx);
         self.screenshot_step(&ctx);
 
         if self.session.is_playing() || self.meters_active() || self.loader.pending() > 0 {

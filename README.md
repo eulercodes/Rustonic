@@ -17,7 +17,7 @@ Rustonic is a digital audio workstation for Windows, Linux and macOS. It is writ
 </p>
 <p align="center"><sub>Rustonic playing four tracks. The audio is synthetic demo material.</sub></p>
 
-> **Status: pre-alpha.** Rustonic opens a window where you can drop in audio files, play them on a timeline, and balance them in a mixer with level meters. You cannot record, edit clips, use plugins or save projects yet, so it is not ready for making music. It is ready for contributors. See the [roadmap](ROADMAP.md) for what comes next.
+> **Status: pre-alpha.** Rustonic opens a window where you can drop in audio files, play them on a timeline, and balance them in a mixer with level meters. You can save your work as a project and open it again. You cannot record, edit clips or use plugins yet, so it is not ready for making music. It is ready for contributors. See the [roadmap](ROADMAP.md) for what comes next.
 
 ## What is working and what is planned
 
@@ -32,7 +32,8 @@ Rustonic is a digital audio workstation for Windows, Linux and macOS. It is writ
 | Playing WAV, FLAC, MP3 and Ogg Vorbis files | Working, tested |
 | Window: transport, tempo, waveform timeline with seeking | Working. Tested on Linux; Windows and macOS builds pass CI but have not been run by hand |
 | Mixer: volume, pan, mute and level meters for every track | Working, tested |
-| Adding audio files by drag and drop, a file dialog, or the command line | Command line tested. Drag and drop and the dialog are implemented but not yet tested on every system |
+| Saving and opening projects (`.rustonic` files), with unsaved-changes protection | Working, tested. Audio paths are stored relative to the project, so a project folder can be moved or shared |
+| Adding audio files by drag and drop, a file dialog, or the command line | Command line tested. Drag and drop and the file dialogs are implemented but not yet tested on every system |
 | Choosing the output device and buffer size | Planned. The default device is used |
 | Undo and redo for volume, pan, mute, tempo, and adding or removing tracks | Working, tested. A whole fader drag is one step |
 | Session View and Arrangement View | Planned |
@@ -47,6 +48,7 @@ Rustonic is a digital audio workstation for Windows, Linux and macOS. It is writ
 ```sh
 cargo run --release                            # open the window, then drop audio files onto it
 cargo run --release -- song.flac drums.wav     # open the window with these files
+cargo run --release -- mysong.rustonic         # open a saved project
 ```
 
 The same engine is available without a window:
@@ -64,11 +66,15 @@ cargo run --release -- render in.wav out.wav   # mix to a file, no sound card ne
 | --- | --- |
 | Space | Play and pause |
 | Home | Stop and return to the start |
-| Ctrl+O (Cmd+O on macOS) | Add audio files |
+| Ctrl+N (Cmd+N) | New project |
+| Ctrl+O (Cmd+O) | Open project |
+| Ctrl+S (Cmd+S) | Save |
+| Ctrl+Shift+S (Cmd+Shift+S) | Save as |
+| Ctrl+I (Cmd+I) | Add audio files |
 | Ctrl+Z (Cmd+Z) | Undo |
 | Ctrl+Shift+Z or Ctrl+Y (Cmd+Shift+Z) | Redo |
 
-Every change to the mixer, the tempo and the track list can be undone, and the Undo and Redo buttons say what they will undo. Use the Remove button under a track to take it out. Double-click a fader to reset it to 0 dB, and a pan control to centre it. Click anywhere on the ruler or a track to move the playhead.
+Rustonic asks before you lose unsaved changes, and shows `*` in the window title while there are any. Project files are plain JSON; see [docs/project-format.md](docs/project-format.md). Every change to the mixer, the tempo and the track list can be undone, and the Undo and Redo buttons say what they will undo. Use the Remove button under a track to take it out. Double-click a fader to reset it to 0 dB, and a pan control to centre it. Click anywhere on the ruler or a track to move the playhead.
 
 ## Plugins
 

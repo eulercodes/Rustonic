@@ -71,7 +71,7 @@ Spacing steps: 2, 4, 8, 12, 16, 24, 32, 48 px. Controls have a 4 px corner radiu
 
 ## Default shortcuts
 
-Implemented so far: Space, Home, Open, Undo and Redo. The rest are planned.
+Implemented so far: Space, Home, New, Open, Save, Save as, Add audio files, Undo and Redo. The rest are planned.
 
 | Action | Windows and Linux | macOS |
 | --- | --- | --- |
@@ -80,7 +80,9 @@ Implemented so far: Space, Home, Open, Undo and Redo. The rest are planned.
 | Undo | Ctrl+Z | Cmd+Z |
 | Redo | Ctrl+Shift+Z or Ctrl+Y | Cmd+Shift+Z |
 | Save | Ctrl+S | Cmd+S |
-| Add audio files | Ctrl+O | Cmd+O |
+| Save as | Ctrl+Shift+S | Cmd+Shift+S |
+| Open project | Ctrl+O | Cmd+O |
+| Add audio files | Ctrl+I | Cmd+I |
 | Toggle Session and Arrangement | Tab | Tab |
 | New audio track | Ctrl+T | Cmd+T |
 | Loop selection | Ctrl+L | Cmd+L |

@@ -6,7 +6,7 @@
 
 use rustonic_engine::{AudioBuffer, Command, EngineHandle, SharedState, MAX_TRACKS};
 use rustonic_project::{Edit, History, Project, TrackState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,6 +55,8 @@ pub struct Session {
     handle: Option<EngineHandle>,
     sample_rate: u32,
     project: Project,
+    /// The project as it was last saved or opened, to tell whether there are unsaved changes.
+    saved: Project,
     history: History,
     /// Decoded audio by file path. Clips stay here after their track is removed, so that undoing
     /// the removal does not need to decode the file again.
@@ -68,6 +70,7 @@ impl Session {
             handle: None,
             sample_rate: 48_000,
             project: Project::new("Untitled"),
+            saved: Project::new("Untitled"),
             history: History::new(),
             clips: HashMap::new(),
         }
@@ -76,6 +79,12 @@ impl Session {
     #[cfg(test)]
     pub fn is_attached(&self) -> bool {
         self.handle.is_some()
+    }
+
+    /// How many tracks the audio thread holds, as of the last rendered block.
+    #[cfg(test)]
+    fn engine_track_count(&self) -> usize {
+        self.shared().map_or(0, |s| s.track_count())
     }
 
     /// The rate that clips must be converted to before they are sent to the engine.
@@ -101,6 +110,102 @@ impl Session {
     pub fn clip(&self, index: usize) -> Option<&ClipView> {
         let path = self.project.tracks.get(index)?.clip_path.as_ref()?;
         self.clips.get(path)
+    }
+
+    // ---- the project as a document ----
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn project_name(&self) -> &str {
+        &self.project.name
+    }
+
+    /// True when the project differs from the last saved or opened version. Undoing back to the
+    /// saved state makes this false again.
+    pub fn is_dirty(&self) -> bool {
+        self.project != self.saved
+    }
+
+    /// Records that the current project has just been written to disk under `name`.
+    pub fn mark_saved(&mut self, name: &str) {
+        self.project.name = name.to_string();
+        self.saved = self.project.clone();
+    }
+
+    /// Replaces the whole project, for example after opening a file or starting a new one.
+    ///
+    /// The engine is emptied and refilled, the undo history is cleared, and decoded clips that
+    /// the new project does not use are released. Clips it does use stay in memory, and the
+    /// others have to be supplied afterwards with [`Session::provide_clip`].
+    pub fn load_project(&mut self, project: Project) {
+        self.stop();
+        for index in (0..self.project.tracks.len()).rev() {
+            self.send(Command::RemoveTrack { index });
+        }
+
+        let wanted: HashSet<&PathBuf> = project
+            .tracks
+            .iter()
+            .filter_map(|t| t.clip_path.as_ref())
+            .collect();
+        self.clips.retain(|path, _| wanted.contains(path));
+
+        self.saved = project.clone();
+        self.project = project;
+        self.history.clear();
+
+        self.send(Command::Seek(0));
+        self.send(Command::SetTempo(self.project.tempo_bpm));
+        for index in 0..self.project.tracks.len() {
+            self.send(Command::AddTrack);
+            self.push_track(index);
+        }
+    }
+
+    /// Starts an empty project.
+    pub fn new_project(&mut self) {
+        self.load_project(Project::new("Untitled"));
+    }
+
+    /// Supplies decoded audio for `path`, for tracks that were opened before their file was
+    /// loaded. Every track that uses the file starts playing it.
+    pub fn provide_clip(&mut self, path: PathBuf, mut clip: ClipView) {
+        if clip.engine_clip.sample_rate() != self.sample_rate {
+            clip.engine_clip = Arc::new(clip.source.resampled(self.sample_rate));
+            clip.duration_seconds = clip.engine_clip.duration_seconds();
+        }
+        let engine_clip = Arc::clone(&clip.engine_clip);
+        let users: Vec<usize> = self
+            .project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.clip_path.as_ref() == Some(&path))
+            .map(|(i, _)| i)
+            .collect();
+        self.clips.insert(path, clip);
+        for track in users {
+            self.send(Command::SetClip {
+                track,
+                clip: Some(Arc::clone(&engine_clip)),
+            });
+        }
+    }
+
+    /// True if the audio for `path` is already decoded and in memory.
+    pub fn clip_loaded(&self, path: &std::path::Path) -> bool {
+        self.clips.contains_key(path)
+    }
+
+    /// True for a track that refers to an audio file whose audio is not loaded.
+    pub fn clip_is_missing(&self, index: usize) -> bool {
+        self.project
+            .tracks
+            .get(index)
+            .is_some_and(|t| t.clip_path.is_some())
+            && self.clip(index).is_none()
     }
 
     // ---- connecting to the engine ----
@@ -713,5 +818,115 @@ mod tests {
         assert_eq!(session.undo(), None);
         assert_eq!(session.redo(), None);
         assert_eq!(session.undo_label(), None);
+    }
+
+    // ---- projects ----
+
+    #[test]
+    fn the_track_limits_of_the_project_and_the_engine_agree() {
+        assert_eq!(rustonic_project::MAX_TRACKS, MAX_TRACKS);
+    }
+
+    #[test]
+    fn a_fresh_session_is_clean_and_edits_make_it_dirty() {
+        let mut session = Session::new();
+        assert!(!session.is_dirty());
+        add(&mut session, "A", 1.0, 0.0);
+        assert!(session.is_dirty());
+        session.mark_saved("Song");
+        assert!(!session.is_dirty());
+        assert_eq!(session.project_name(), "Song");
+        session.set_muted(0, true, 1.0);
+        assert!(session.is_dirty());
+    }
+
+    #[test]
+    fn undoing_back_to_the_saved_state_is_clean_again() {
+        let mut session = Session::new();
+        add(&mut session, "A", 1.0, 0.0);
+        session.mark_saved("Song");
+        session.set_gain_db(0, -6.0, 5.0);
+        assert!(session.is_dirty());
+        session.undo();
+        assert!(!session.is_dirty());
+        session.redo();
+        assert!(session.is_dirty());
+    }
+
+    #[test]
+    fn loading_a_project_replaces_the_engine_contents() {
+        let (mut session, mut core) = attached();
+        add(&mut session, "Old", 10.0, 0.0);
+        session.play();
+        assert!(render(&mut core, 8)[0] > 0.5);
+
+        // A new project with one muted track that has no audio loaded yet.
+        let mut project = Project::new("Opened");
+        project.tempo_bpm = 100.0;
+        let mut track = TrackState::new("New");
+        track.clip_path = Some(PathBuf::from("new.wav"));
+        track.muted = true;
+        project.tracks.push(track);
+        session.load_project(project);
+
+        assert_eq!(session.track_count(), 1);
+        assert_eq!(session.track(0).name, "New");
+        assert_eq!(session.tempo_bpm(), 100.0);
+        assert!(!session.is_dirty());
+        assert!(!session.can_undo(), "history belongs to the old project");
+        assert!(!session.is_playing() || render(&mut core, 8).iter().all(|s| *s == 0.0));
+        session.play();
+        assert!(render(&mut core, 8).iter().all(|s| *s == 0.0));
+        render(&mut core, 8);
+        assert_eq!(session.engine_track_count(), 1);
+    }
+
+    #[test]
+    fn clips_supplied_after_loading_start_playing() {
+        let (mut session, mut core) = attached();
+        let mut project = Project::new("Opened");
+        let mut track = TrackState::new("T");
+        track.clip_path = Some(PathBuf::from("t.wav"));
+        project.tracks.push(track);
+        session.load_project(project);
+
+        assert!(session.clip_is_missing(0));
+        session.play();
+        assert!(render(&mut core, 8).iter().all(|s| *s == 0.0));
+
+        session.provide_clip(PathBuf::from("t.wav"), clip(10.0, RATE));
+        assert!(!session.clip_is_missing(0));
+        assert!(render(&mut core, 8)[0] > 0.5);
+        assert!(!session.is_dirty(), "loading audio is not an edit");
+    }
+
+    #[test]
+    fn loading_a_project_releases_clips_it_does_not_use() {
+        let mut session = Session::new();
+        add(&mut session, "Keep", 1.0, 0.0);
+        add(&mut session, "Drop", 1.0, 1.0);
+        let mut next = Project::new("Next");
+        let mut t = TrackState::new("Keep");
+        t.clip_path = Some(PathBuf::from("Keep.wav"));
+        next.tracks.push(t);
+        session.load_project(next);
+        assert!(
+            session.clip(0).is_some(),
+            "still in memory, no decoding needed"
+        );
+        assert_eq!(session.clips.len(), 1);
+    }
+
+    #[test]
+    fn a_new_project_is_empty_and_clean() {
+        let (mut session, mut core) = attached();
+        add(&mut session, "A", 10.0, 0.0);
+        session.new_project();
+        render(&mut core, 8);
+        assert_eq!(session.engine_track_count(), 0);
+        assert_eq!(session.track_count(), 0);
+        assert!(!session.is_dirty());
+        session.play();
+        assert!(render(&mut core, 8).iter().all(|s| *s == 0.0));
     }
 }

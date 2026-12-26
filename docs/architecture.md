@@ -57,6 +57,7 @@ The window lives in `rustonic-app/src/gui/`. The rule is that logic and drawing 
 | Module | Role |
 | --- | --- |
 | `session.rs` | What the window edits: the `Project`, its undo history and the decoded clips. Sends every change to the audio thread through an `EngineHandle`. No drawing code, so it is unit tested. Can be attached to a new engine later (for example after a device change) and resends everything. |
+| `files.rs` | Project files in the window: New, Open and Save, the "save changes?" dialog, the File and Edit menus, and the window title. File dialogs run on the interface thread, and the pure helpers are unit tested. |
 | `loader.rs` | Decodes files on background threads, converts them to the engine's sample rate, and builds waveform overviews. Results are returned in request order. |
 | `waveform.rs`, `meter.rs`, `format.rs` | Pure helpers: waveform overviews, meter ballistics, text for readouts. |
 | `style.rs` | Applies the design tokens, fonts and focus ring to egui. |
@@ -70,6 +71,8 @@ The window repaints about 60 times a second while audio plays or a meter is movi
 Every user-visible change to the project is an `Edit` (in `rustonic-project`): a plain value that stores both the old and the new setting, such as `Gain { track, old, new }` or `RemoveTrack { index, track }`. An edit knows how to apply and revert itself, so undo needs no other bookkeeping.
 
 `History` keeps the undo and redo stacks. Edits to the same value of the same track that arrive within 0.6 seconds of each other are merged into one step, which is what makes a whole fader drag a single undo. A drag that ends where it began leaves nothing to undo, and a new edit clears the redo stack.
+
+Whether there are unsaved changes is decided by comparing the project with a snapshot taken when it was last saved or opened, not by counting edits. That is why undoing back to the saved state makes the `*` in the title go away. Opening a project replaces the engine's contents, clears the history, and releases decoded clips the new project does not use. Audio for an opened project loads in the background and is attached to its tracks as it arrives, so a project opens at once even with long files.
 
 The window never changes the project directly. `Session::edit` applies the edit to the `Project`, records it, and sends the matching command to the audio thread. `undo` and `redo` do the same in the other direction, so the project and the engine cannot disagree. Removing a track hands its clip back to the control thread like any other retired clip, and `Session` keeps decoded clips by file path so that undoing a removal does not decode the file again.
 
